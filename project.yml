@@ -52,7 +52,6 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: app.aerimusic.ios.tests
         GENERATE_INFOPLIST_FILE: YES
-        CODE_SIGNING_ALLOWED: NO
         CODE_SIGNING_REQUIRED: NO
 
 schemes:

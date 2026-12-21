@@ -895,6 +895,9 @@ actor InnerTubeClient {
         case let .song(track):
             isRound = false
             cardId = "song-\(track.id)"
+        case let .mood(_, params):
+            isRound = false
+            cardId = "mood-\(params)"
         }
         return MediaCard(id: cardId, title: title, subtitle: subtitle, thumbnailURL: thumb, isRound: isRound, target: target)
     }
@@ -992,6 +995,7 @@ actor InnerTubeClient {
         case let .album(b): isRound = false; id = "album-\(b)"
         case let .playlist(b): isRound = false; id = "playlist-\(b)"
         case let .song(t): isRound = false; id = "song-\(t.id)"
+        case let .mood(_, p): isRound = false; id = "mood-\(p)"
         }
         return MediaCard(id: id, title: title, subtitle: subtitle, thumbnailURL: thumb, isRound: isRound, target: target)
     }
