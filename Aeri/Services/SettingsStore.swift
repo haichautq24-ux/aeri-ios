@@ -22,33 +22,11 @@ final class SettingsStore {
     // MARK: - Âm thanh & Bộ chỉnh âm (Sound & EQ)
     var audioQuality: AudioQuality { didSet { defaults.set(audioQuality.rawValue, forKey: "set.audioQuality") } }
     var dataSaverEnabled: Bool { didSet { defaults.set(dataSaverEnabled, forKey: "set.dataSaverEnabled") } }
-    var lowQualityOnCellular: Bool { didSet { defaults.set(lowQualityOnCellular, forKey: "set.lowQualityOnCellular") } }
     var normalizeVolume: Bool { didSet { defaults.set(normalizeVolume, forKey: "set.normalizeVolume") } }
     var playbackSpeed: Double { didSet { defaults.set(playbackSpeed, forKey: "set.playbackSpeed") } }
     var eqEnabled: Bool { didSet { defaults.set(eqEnabled, forKey: "set.eqEnabled") } }
     var eqPreset: EQPreset { didSet { defaults.set(eqPreset.rawValue, forKey: "set.eqPreset") } }
     var eqBands: [Double] { didSet { defaults.set(eqBands, forKey: "set.eqBands") } }
-
-    /// Resolves the actual quality used for the next track considering Data Saver & Cellular 4G/5G.
-    var effectiveAudioQuality: AudioQuality {
-        Self.resolveEffectiveQuality(
-            preferred: audioQuality,
-            dataSaver: dataSaverEnabled,
-            lowOnCellular: lowQualityOnCellular,
-            isOnCellular: NetworkMonitor.shared.isOnCellular
-        )
-    }
-
-    nonisolated static func resolveEffectiveQuality(
-        preferred: AudioQuality,
-        dataSaver: Bool,
-        lowOnCellular: Bool,
-        isOnCellular: Bool
-    ) -> AudioQuality {
-        if dataSaver { return .low }
-        if lowOnCellular && isOnCellular { return .low }
-        return preferred
-    }
 
     // MARK: - Lời bài hát (Lyrics)
     var blurInactiveLyrics: Bool { didSet { defaults.set(blurInactiveLyrics, forKey: "set.blurInactiveLyrics") } }
@@ -58,6 +36,7 @@ final class SettingsStore {
 
     // MARK: - Giao diện & Chủ đề (Appearance)
     var animatedAmbientBackground: Bool { didSet { defaults.set(animatedAmbientBackground, forKey: "set.animatedAmbientBackground") } }
+    var ambientModeEnabled: Bool { didSet { defaults.set(ambientModeEnabled, forKey: "set.ambientModeEnabled") } }
     var themeStyle: AppThemeStyle { didSet { defaults.set(themeStyle.rawValue, forKey: "set.themeStyle") } }
     var accentPreset: AccentPreset { didSet { defaults.set(accentPreset.rawValue, forKey: "set.accentPreset") } }
     var animationSpeed: Double { didSet { defaults.set(animationSpeed, forKey: "set.animationSpeed") } }
@@ -98,7 +77,6 @@ final class SettingsStore {
 
         self.audioQuality = AudioQuality(rawValue: d.string(forKey: "set.audioQuality") ?? "") ?? .high
         self.dataSaverEnabled = d.object(forKey: "set.dataSaverEnabled") as? Bool ?? false
-        self.lowQualityOnCellular = d.object(forKey: "set.lowQualityOnCellular") as? Bool ?? true
         self.normalizeVolume = d.object(forKey: "set.normalizeVolume") as? Bool ?? true
         self.playbackSpeed = d.object(forKey: "set.playbackSpeed") as? Double ?? 1.0
         self.eqEnabled = d.object(forKey: "set.eqEnabled") as? Bool ?? false
@@ -112,6 +90,7 @@ final class SettingsStore {
         self.lyricsOffsetSeconds = d.object(forKey: "set.lyricsOffsetSeconds") as? Double ?? 0.0
 
         self.animatedAmbientBackground = d.object(forKey: "set.animatedAmbientBackground") as? Bool ?? true
+        self.ambientModeEnabled = d.object(forKey: "set.ambientModeEnabled") as? Bool ?? true
         self.themeStyle = AppThemeStyle(rawValue: d.string(forKey: "set.themeStyle") ?? "") ?? .aeriGlass
         self.accentPreset = AccentPreset(rawValue: d.string(forKey: "set.accentPreset") ?? "") ?? .cover
         self.animationSpeed = d.object(forKey: "set.animationSpeed") as? Double ?? 1.0
@@ -127,5 +106,25 @@ final class SettingsStore {
     func applyEQPreset(_ preset: EQPreset) {
         eqPreset = preset
         eqBands = preset.gains
+    }
+
+    /// Resolves effective streaming quality: automatically drops to `.low` on cellular when Data Saver is enabled.
+    nonisolated static func resolveEffectiveQuality(
+        preferred: AudioQuality,
+        dataSaverEnabled: Bool,
+        isOnCellular: Bool
+    ) -> AudioQuality {
+        if dataSaverEnabled && isOnCellular {
+            return .low
+        }
+        return preferred
+    }
+
+    func effectiveAudioQuality(isOnCellular: Bool) -> AudioQuality {
+        Self.resolveEffectiveQuality(
+            preferred: audioQuality,
+            dataSaverEnabled: dataSaverEnabled,
+            isOnCellular: isOnCellular
+        )
     }
 }

@@ -177,52 +177,49 @@ final class CoreParserTests: XCTestCase {
         XCTAssertEqual(list.map(\.id), ["s3", "s1"])
     }
 
-    func testEffectiveAudioQualityWithDataSaverAndCellular() {
+    func testDataSaverForcesLowQualityOnCellular() {
         XCTAssertEqual(
-            SettingsStore.resolveEffectiveQuality(preferred: .high, dataSaver: false, lowOnCellular: true, isOnCellular: false),
+            SettingsStore.resolveEffectiveQuality(preferred: .high, dataSaverEnabled: false, isOnCellular: true),
             .high
         )
         XCTAssertEqual(
-            SettingsStore.resolveEffectiveQuality(preferred: .medium, dataSaver: false, lowOnCellular: true, isOnCellular: false),
-            .medium
-        )
-        XCTAssertEqual(
-            SettingsStore.resolveEffectiveQuality(preferred: .high, dataSaver: true, lowOnCellular: false, isOnCellular: false),
-            .low
-        )
-        XCTAssertEqual(
-            SettingsStore.resolveEffectiveQuality(preferred: .high, dataSaver: false, lowOnCellular: true, isOnCellular: true),
-            .low
-        )
-        XCTAssertEqual(
-            SettingsStore.resolveEffectiveQuality(preferred: .high, dataSaver: false, lowOnCellular: false, isOnCellular: true),
+            SettingsStore.resolveEffectiveQuality(preferred: .high, dataSaverEnabled: true, isOnCellular: false),
             .high
+        )
+        XCTAssertEqual(
+            SettingsStore.resolveEffectiveQuality(preferred: .high, dataSaverEnabled: true, isOnCellular: true),
+            .low
+        )
+        XCTAssertEqual(
+            SettingsStore.resolveEffectiveQuality(preferred: .medium, dataSaverEnabled: true, isOnCellular: true),
+            .low
         )
     }
 
-    func testSpotifyStyleNextTrackRankingKeepsRemixesAndSeparatesArtists() {
-        let seed = Track(id: "seed", title: "Em Đừng Khóc Nhé", artists: [ArtistLink(name: "Artist A", browseId: nil)])
-        let sameArtist1 = Track(id: "a1", title: "Track A1", artists: [ArtistLink(name: "Artist A", browseId: nil)])
-        let remixTrack = Track(id: "r1", title: "Em Đừng Khóc Nhé (Zenkey Remix)", artists: [ArtistLink(name: "DJ Zenkey", browseId: nil)])
-        let coverTrack = Track(id: "c1", title: "Nơi Này Có Anh (Acoustic Cover)", artists: [ArtistLink(name: "Singer C", browseId: nil)])
-        let disliked = Track(id: "d1", title: "Disliked Song", artists: [ArtistLink(name: "Artist D", browseId: nil)])
+    func testSpotifyNextTrackRankerKeepsRemixesCoversAndSpacesArtists() {
+        let seed = Track(
+            id: "seed",
+            title: "Ai Là Người Thương Em?",
+            artists: [ArtistLink(name: "Quân A.P", browseId: nil)]
+        )
+        let sameArtist1 = Track(id: "q1", title: "Bông Hoa Đẹp Nhất", artists: [ArtistLink(name: "Quân A.P", browseId: nil)])
+        let sameArtist2 = Track(id: "q2", title: "Lời Xin Lỗi Vụng Về", artists: [ArtistLink(name: "Quân A.P", browseId: nil)])
+        let remixTrack = Track(id: "rmx1", title: "Ai Là Người Thương Em (Remix)", artists: [ArtistLink(name: "DJ Vinahouse", browseId: nil)])
+        let coverTrack = Track(id: "cov1", title: "Bông Hoa Đẹp Nhất (Acoustic Cover)", artists: [ArtistLink(name: "Hương Ly", browseId: nil)])
+        let otherBallad = Track(id: "b1", title: "Hơn Cả Yêu", artists: [ArtistLink(name: "Đức Phúc", browseId: nil)])
 
-        let ranked = RecommendationEngine.rankSpotifyStyleQueue(
+        let ranked = RecommendationEngine.rankSpotifyNextTracks(
             seed: seed,
-            radioTracks: [sameArtist1, remixTrack, disliked],
-            expandedTracks: [remixTrack, coverTrack],
-            recentHistoryIds: [],
-            preferredGenres: [.vpop, .ballad],
-            excluding: [],
-            dislikedIds: ["d1"],
+            radioCandidates: [sameArtist1, sameArtist2, remixTrack, otherBallad],
+            relatedCandidates: [coverTrack, otherBallad],
             limit: 10
         )
 
-        let ids = ranked.map(\.id)
-        XCTAssertTrue(ids.contains("r1"), "Remix tracks must not be filtered out")
-        XCTAssertTrue(ids.contains("c1"), "Cover tracks must not be filtered out")
-        XCTAssertFalse(ids.contains("d1"), "Disliked tracks must be excluded")
-        XCTAssertFalse(ids.contains("seed"), "Seed track must not repeat immediately")
-        XCTAssertNotEqual(ranked.first?.artists.first?.name, "Artist A", "Slot #1 should prefer a different artist than the seed when available")
+        let ids = Set(ranked.map(\.id))
+        XCTAssertTrue(ids.contains("rmx1"), "Remixes must NOT be filtered out")
+        XCTAssertTrue(ids.contains("cov1"), "Covers must NOT be filtered out")
+        XCTAssertEqual(ranked.count, 5)
+        // First upcoming track after seed should space away from Quân A.P
+        XCTAssertNotEqual(ranked.first?.artists.first?.name, "Quân A.P")
     }
 }

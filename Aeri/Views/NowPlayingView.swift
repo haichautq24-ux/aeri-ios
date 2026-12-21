@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct NowPlayingView: View {
     private enum DisplayMode {
@@ -115,6 +116,17 @@ struct NowPlayingView: View {
                 size: 312,
                 cornerRadius: 14
             )
+            .background {
+                if settings.ambientModeEnabled {
+                    YouTubeAmbientHalo(
+                        image: player.currentCoverImage,
+                        fallbackColor: player.processedArt?.primaryColor ?? settings.accentColor,
+                        artRevision: player.artRevision,
+                        isPlaying: player.isPlaying,
+                        reduceAnimations: settings.reduceAnimations
+                    )
+                }
+            }
             .matchedGeometryEffect(id: "np-cover", in: coverNamespace)
             .scaleEffect(player.isPlaying ? 1.0 : 0.86)
             .shadow(
@@ -235,6 +247,14 @@ struct NowPlayingView: View {
                 Button("60 phút") { player.setSleepTimer(minutes: 60) }
             }
             Divider()
+            Button {
+                settings.ambientModeEnabled.toggle()
+            } label: {
+                Label(
+                    settings.ambientModeEnabled ? "Tắt chế độ xung quanh" : "Bật chế độ xung quanh",
+                    systemImage: settings.ambientModeEnabled ? "sun.max.fill" : "sun.max"
+                )
+            }
             Button("Cài đặt Aeri", systemImage: "gearshape") {
                 showSettings = true
             }
@@ -374,7 +394,74 @@ struct NowPlayingView: View {
         if let rem = player.sleepTimerRemainingSeconds {
             return "NGỦ \(Track.formatTime(Double(rem)))"
         }
-        return downloads.isDownloaded(track.id) ? "OFFLINE M4A" : player.currentStreamQuality.badgeLabel
+        if downloads.isDownloaded(track.id) {
+            return "OFFLINE M4A"
+        }
+        if player.usedDataSaverForCurrentTrack {
+            return "4G · TIẾT KIỆM"
+        }
+        return player.currentStreamQuality.badgeText
+    }
+}
+
+/// YouTube-style Ambient Mode ("Chế độ xung quanh"): feathered edge-color glow radiating smoothly
+/// from the album artwork into the dark backdrop without running any continuous per-frame shader loop.
+private struct YouTubeAmbientHalo: View {
+    let image: UIImage?
+    let fallbackColor: Color
+    let artRevision: Int
+    let isPlaying: Bool
+    let reduceAnimations: Bool
+
+    var body: some View {
+        ZStack {
+            if let image {
+                // Wide atmospheric color bleed spreading outward past the cover frame
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: 356, height: 356)
+                    .saturation(1.75)
+                    .brightness(0.08)
+                    .blur(radius: 54)
+                    .opacity(isPlaying ? 0.70 : 0.36)
+                    .mask(
+                        RadialGradient(
+                            colors: [.white, .white.opacity(0.65), .clear],
+                            center: .center,
+                            startRadius: 95,
+                            endRadius: 245
+                        )
+                    )
+
+                // Tight luminous edge bleed right behind the artwork borders
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: 326, height: 326)
+                    .saturation(1.45)
+                    .brightness(0.04)
+                    .blur(radius: 26)
+                    .opacity(isPlaying ? 0.52 : 0.22)
+            } else {
+                Circle()
+                    .fill(
+                        RadialGradient(
+                            colors: [fallbackColor.opacity(isPlaying ? 0.55 : 0.28), .clear],
+                            center: .center,
+                            startRadius: 60,
+                            endRadius: 230
+                        )
+                    )
+                    .frame(width: 440, height: 440)
+            }
+        }
+        .frame(width: 480, height: 480)
+        .drawingGroup()
+        .allowsHitTesting(false)
+        .scaleEffect(isPlaying ? 1.0 : 0.90)
+        .animation(reduceAnimations ? nil : .easeInOut(duration: 0.65), value: artRevision)
+        .animation(reduceAnimations ? nil : .easeInOut(duration: 0.45), value: isPlaying)
     }
 }
 

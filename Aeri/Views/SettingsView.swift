@@ -78,26 +78,27 @@ struct SettingsView: View {
                 }
 
                 // MARK: - Âm thanh & Bộ chỉnh âm
-                if matches("âm thanh chất lượng thấp trung bình cao tiết kiệm dữ liệu di động 4g 5g bộ chỉnh âm equalizer tốc độ hẹn giờ ngủ chuẩn hóa eq") {
+                if matches("âm thanh bộ chỉnh âm equalizer tốc độ hẹn giờ ngủ chuẩn hóa eq chất lượng thấp trung bình cao tiết kiệm dữ liệu di động 4g 5g") {
                     Section("Âm thanh & Bộ chỉnh âm") {
                         VStack(alignment: .leading, spacing: 10) {
                             HStack {
                                 Text("Chất lượng âm thanh")
                                     .font(.body.weight(.medium))
                                 Spacer()
-                                Text(settings.audioQuality.rawValue)
-                                    .font(.subheadline.weight(.semibold))
+                                let effective = settings.effectiveAudioQuality(isOnCellular: networkMonitor.isOnCellular)
+                                Text(effective.rawValue)
+                                    .font(.caption.weight(.semibold))
                                     .foregroundStyle(settings.accentColor)
                             }
 
                             Picker("Chất lượng âm thanh", selection: $settings.audioQuality) {
-                                ForEach(AudioQuality.allCases) { quality in
-                                    Text(quality.rawValue).tag(quality)
+                                ForEach(AudioQuality.allCases) { tier in
+                                    Text(tier.rawValue).tag(tier)
                                 }
                             }
                             .pickerStyle(.segmented)
 
-                            Text("\(settings.audioQuality.subtitle) · Thay đổi sẽ áp dụng cho bài hát tiếp theo.")
+                            Text("Áp dụng cho bài hát tiếp theo • \(settings.audioQuality.subtitle)")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
@@ -105,17 +106,12 @@ struct SettingsView: View {
 
                         settingToggle(
                             title: "Chế độ tiết kiệm dữ liệu",
-                            subtitle: "Giảm chất lượng phát bài hát tiếp theo xuống mức Thấp để tiết kiệm dung lượng mạng.",
+                            subtitle: "Khi bật, tự động chuyển chất lượng âm thanh về mức Thấp khi dùng dữ liệu di động (4G/5G).",
                             isOn: $settings.dataSaverEnabled
                         )
 
-                        settingToggle(
-                            title: "Tự động mức Thấp khi dùng dữ liệu di động",
-                            subtitle: "Tự chuyển chất lượng âm thanh về Thấp khi phát qua 4G/5G.",
-                            isOn: $settings.lowQualityOnCellular
-                        )
-
                         HStack(spacing: 8) {
+                            let effective = settings.effectiveAudioQuality(isOnCellular: networkMonitor.isOnCellular)
                             Image(systemName: networkMonitor.isOnCellular ? "antenna.radiowaves.left.and.right" : "wifi")
                                 .font(.subheadline)
                                 .foregroundStyle(settings.accentColor)
@@ -123,7 +119,7 @@ struct SettingsView: View {
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                             Spacer()
-                            Text("Bài tới: \(settings.effectiveAudioQuality.rawValue)")
+                            Text("Bài tới: \(effective.rawValue)")
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(.white.opacity(0.9))
                                 .padding(.horizontal, 8)
@@ -226,8 +222,14 @@ struct SettingsView: View {
                 }
 
                 // MARK: - Giao diện & Chủ đề
-                if matches("giao diện chủ đề màu nền loang theme accent hoạt ảnh tốc độ") {
+                if matches("giao diện chủ đề màu nền loang chế độ xung quanh ambient youtube theme accent hoạt ảnh tốc độ") {
                     Section("Giao diện & Chủ đề") {
+                        settingToggle(
+                            title: "Chế độ xung quanh (YouTube)",
+                            subtitle: "Tỏa quầng sáng màu từ viền ảnh bìa khi xem chi tiết bài hát đang phát.",
+                            isOn: $settings.ambientModeEnabled
+                        )
+
                         settingToggle(
                             title: "Nền màu loang tối theo bài hát",
                             subtitle: "Tự động đổi dải màu nền tối đồng màu với ảnh bìa bài đang phát (siêu mượt, tiết kiệm pin).",

@@ -2,30 +2,32 @@ import Foundation
 import Network
 import Observation
 
-/// Live iOS network path monitor (Wi-Fi vs Cellular 4G/5G) powered by Apple's Network framework.
+/// Lightweight live monitor for Wi-Fi vs. Cellular (4G/5G) using Apple's Network framework.
 @Observable
 @MainActor
 final class NetworkMonitor {
     static let shared = NetworkMonitor()
 
     private(set) var isOnCellular: Bool = false
-    private(set) var isExpensive: Bool = false
     private(set) var isConnected: Bool = true
 
     private let monitor = NWPathMonitor()
-    private let queue = DispatchQueue(label: "app.aerimusic.ios.network-monitor", qos: .utility)
+    private let queue = DispatchQueue(label: "app.aerimusic.network", qos: .utility)
 
     init() {
         monitor.pathUpdateHandler = { [weak self] path in
             let cellular = path.usesInterfaceType(.cellular)
-            let expensive = path.isExpensive
-            let connected = (path.status == .satisfied)
+            let connected = path.status == .satisfied
             Task { @MainActor [weak self] in
-                self?.isOnCellular = cellular
-                self?.isExpensive = expensive
-                self?.isConnected = connected
+                guard let self else { return }
+                self.isOnCellular = cellular
+                self.isConnected = connected
             }
         }
         monitor.start(queue: queue)
+    }
+
+    deinit {
+        monitor.cancel()
     }
 }

@@ -507,7 +507,7 @@ struct SearchView: View {
             async let suggPair = try? InnerTubeClient.shared.fetchSearchSuggestions(input: capturedQuery)
             async let quickSongs: [Track] = {
                 guard capturedQuery.count >= 2 else { return [] }
-                return (try? await InnerTubeClient.shared.searchAllAudioCandidates(query: capturedQuery)) ?? []
+                return (try? await InnerTubeClient.shared.searchSongsOnly(query: capturedQuery)) ?? []
             }()
 
             let resolvedSugg = await suggPair
