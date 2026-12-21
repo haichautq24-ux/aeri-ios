@@ -28,6 +28,7 @@ struct ArtworkImage: View {
             }
         }
         .frame(width: size, height: size)
+        .clipped()
         .clipShape(isCircle ? AnyShape(Circle()) : AnyShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)))
         .overlay {
             if isCircle {

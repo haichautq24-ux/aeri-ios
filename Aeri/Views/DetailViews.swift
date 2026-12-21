@@ -211,42 +211,47 @@ struct ArtistDetailView: View {
             } else if let artist {
                 VStack(alignment: .leading, spacing: 24) {
                     ZStack(alignment: .bottom) {
-                        AsyncImage(url: artist.highResArtworkURL ?? artist.thumbnailURL) { phase in
-                            switch phase {
-                            case let .success(image):
-                                image
-                                    .resizable()
-                                    .scaledToFill()
-                            default:
-                                LinearGradient(
-                                    colors: [settings.accentColor.opacity(0.6), .black],
-                                    startPoint: .top,
-                                    endPoint: .bottom
-                                )
+                        Color.clear
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 300)
+                            .overlay {
+                                AsyncImage(url: artist.highResArtworkURL ?? artist.thumbnailURL) { phase in
+                                    switch phase {
+                                    case let .success(image):
+                                        image
+                                            .resizable()
+                                            .scaledToFill()
+                                    default:
+                                        LinearGradient(
+                                            colors: [settings.accentColor.opacity(0.6), .black],
+                                            startPoint: .top,
+                                            endPoint: .bottom
+                                        )
+                                    }
+                                }
                             }
-                        }
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 300)
-                        .clipped()
+                            .clipped()
 
                         LinearGradient(
                             colors: [.clear, .black.opacity(0.32), .black.opacity(0.88)],
                             startPoint: .center,
                             endPoint: .bottom
                         )
+                        .frame(height: 300)
 
                         HStack(alignment: .bottom) {
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(artist.name)
                                     .font(.largeTitle.bold())
                                     .foregroundStyle(.white)
+                                    .lineLimit(2)
                                 if let subs = artist.subscribers, !subs.isEmpty {
                                     Text(subs)
                                         .font(.subheadline)
                                         .foregroundStyle(.white.opacity(0.8))
                                 }
                             }
-                            Spacer()
+                            Spacer(minLength: 12)
                             if !artist.topSongs.isEmpty {
                                 Button {
                                     player.playQueue(artist.topSongs, startAt: 0)
@@ -263,6 +268,8 @@ struct ArtistDetailView: View {
                         }
                         .padding(20)
                     }
+                    .frame(maxWidth: .infinity)
+                    .clipped()
 
                     if !artist.topSongs.isEmpty {
                         VStack(alignment: .leading, spacing: 8) {

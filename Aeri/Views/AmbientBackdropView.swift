@@ -48,6 +48,7 @@ struct AmbientBackdropView: View {
                             .blur(radius: isNowPlaying ? 84 : 92)
                             .opacity(isNowPlaying ? 0.88 : 0.72)
                     }
+                    .clipped()
                     .ignoresSafeArea()
                     .id(player.artRevision)
                     .transition(.opacity)

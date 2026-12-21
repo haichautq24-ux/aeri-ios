@@ -22,6 +22,7 @@ struct CrossfadingCoverView: View {
                     .resizable()
                     .scaledToFill()
                     .frame(width: size, height: size)
+                    .clipped()
             }
 
             if let shownImage {
@@ -29,12 +30,14 @@ struct CrossfadingCoverView: View {
                     .resizable()
                     .scaledToFill()
                     .frame(width: size, height: size)
+                    .clipped()
                     .opacity(topOpacity)
             } else {
                 ArtworkImage(url: nil, size: size, cornerRadius: cornerRadius)
             }
         }
         .frame(width: size, height: size)
+        .clipped()
         .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
         .overlay {
             RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)

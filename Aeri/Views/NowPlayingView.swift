@@ -20,64 +20,68 @@ struct NowPlayingView: View {
     @State private var trackCredits: TrackCreditsInfo?
     @State private var isLoadingCredits = false
     @State private var resolvingArtistName: String?
+    @State private var swipeOffset: CGFloat = 0
+    @State private var isHorizontalSwiping = false
     @Namespace private var coverNamespace
 
     var body: some View {
         GeometryReader { geo in
-            let coverSize = min(geo.size.width - 48, geo.size.height * 0.40, 332)
+            let safeWidth = max(geo.size.width, 320)
+            let coverSize = min(safeWidth - 52, geo.size.height * 0.39, 324)
             let isCompactHeight = geo.size.height < 740
 
-            ZStack {
-                AmbientBackdropView(isNowPlaying: true)
+            VStack(spacing: 0) {
+                grabberHeader
+                    .padding(.top, 10)
+                    .padding(.bottom, mode == .artwork ? (isCompactHeight ? 6 : 12) : 10)
 
-                VStack(spacing: 0) {
-                    grabberHeader
-                        .padding(.top, 10)
-                        .padding(.bottom, mode == .artwork ? (isCompactHeight ? 6 : 12) : 10)
+                if let track = player.currentTrack {
+                    if mode == .artwork {
+                        artworkModeBody(track, coverSize: coverSize, containerWidth: safeWidth)
+                    } else {
+                        compactHeaderRow(track)
+                            .padding(.bottom, 12)
 
-                    if let track = player.currentTrack {
-                        if mode == .artwork {
-                            artworkModeBody(track, coverSize: coverSize)
+                        if mode == .lyrics {
+                            LyricsView()
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
                         } else {
-                            compactHeaderRow(track)
-                                .padding(.bottom, 12)
-
-                            if mode == .lyrics {
-                                LyricsView()
-                                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            } else {
-                                InlineQueueView()
-                                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            }
+                            InlineQueueView()
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
                         }
-
-                        VStack(spacing: mode == .artwork ? (isCompactHeight ? 14 : 18) : 12) {
-                            if mode == .artwork {
-                                appleMusicMetaRow(track)
-                            }
-
-                            AppleMusicScrubber(
-                                currentTime: player.currentTime,
-                                duration: max(player.duration, 1),
-                                badgeText: statusBadge(for: track)
-                            ) { targetSeconds in
-                                player.seek(to: targetSeconds)
-                            }
-
-                            appleMusicTransportControls
-
-                            if mode == .artwork {
-                                volumeRow
-                            }
-
-                            bottomUtilityBar
-                        }
-                        .padding(.top, mode == .artwork ? (isCompactHeight ? 8 : 14) : 10)
                     }
+
+                    VStack(spacing: mode == .artwork ? (isCompactHeight ? 14 : 18) : 12) {
+                        if mode == .artwork {
+                            appleMusicMetaRow(track)
+                        }
+
+                        AppleMusicScrubber(
+                            currentTime: player.currentTime,
+                            duration: max(player.duration, 1),
+                            badgeText: statusBadge(for: track)
+                        ) { targetSeconds in
+                            player.seek(to: targetSeconds)
+                        }
+
+                        appleMusicTransportControls
+
+                        if mode == .artwork {
+                            volumeRow
+                        }
+
+                        bottomUtilityBar
+                    }
+                    .padding(.top, mode == .artwork ? (isCompactHeight ? 8 : 14) : 10)
                 }
-                .padding(.horizontal, 24)
-                .padding(.bottom, max(14, geo.safeAreaInsets.bottom > 0 ? 10 : 18))
             }
+            .padding(.horizontal, 24)
+            .padding(.bottom, max(14, geo.safeAreaInsets.bottom > 0 ? 10 : 18))
+            .frame(width: geo.size.width, height: geo.size.height, alignment: .top)
+            .clipped()
+        }
+        .background {
+            AmbientBackdropView(isNowPlaying: true)
         }
         .preferredColorScheme(.dark)
         .task(id: player.currentTrack?.id) {
@@ -123,14 +127,33 @@ struct NowPlayingView: View {
         .buttonStyle(.plain)
     }
 
-    // MARK: - Apple Music Hero Artwork + YouTube Ambient Mode Glow (Portrait-Fit)
+    // MARK: - Apple Music Hero Artwork + YouTube Ambient Mode Glow + Swipe to Skip (Portrait-Fit)
 
-    private func artworkModeBody(_ track: Track, coverSize: CGFloat) -> some View {
-        VStack(spacing: 10) {
+    private func artworkModeBody(_ track: Track, coverSize: CGFloat, containerWidth: CGFloat) -> some View {
+        let swipeProgress = min(abs(swipeOffset) / 90.0, 1.0)
+        return VStack(spacing: 10) {
             Spacer(minLength: 4)
+
             ZStack {
-                if settings.ambientModeEnabled {
-                    ambientGlowHalo(coverSize: coverSize)
+                // Subtle directional indicator peeking behind artwork during horizontal swipe
+                if abs(swipeOffset) > 12 {
+                    HStack {
+                        if swipeOffset > 12 {
+                            Image(systemName: "backward.fill")
+                                .font(.title2.bold())
+                                .foregroundStyle(.white.opacity(0.35 + 0.55 * swipeProgress))
+                                .padding(.leading, 8)
+                            Spacer()
+                        } else {
+                            Spacer()
+                            Image(systemName: "forward.fill")
+                                .font(.title2.bold())
+                                .foregroundStyle(.white.opacity(0.35 + 0.55 * swipeProgress))
+                                .padding(.trailing, 8)
+                        }
+                    }
+                    .frame(width: coverSize)
+                    .allowsHitTesting(false)
                 }
 
                 CrossfadingCoverView(
@@ -138,12 +161,20 @@ struct NowPlayingView: View {
                     size: coverSize,
                     cornerRadius: 14
                 )
+                .background {
+                    if settings.ambientModeEnabled {
+                        ambientGlowHalo(coverSize: coverSize)
+                    }
+                }
                 .matchedGeometryEffect(id: "np-cover", in: coverNamespace)
-                .scaleEffect(player.isPlaying ? 1.0 : 0.84)
+                .scaleEffect(player.isPlaying ? 1.0 : 0.85)
+                .offset(x: swipeOffset)
+                .rotationEffect(.degrees(Double(swipeOffset) / 38.0))
+                .opacity(1.0 - 0.18 * swipeProgress)
                 .shadow(
-                    color: .black.opacity(player.isPlaying ? 0.52 : 0.24),
-                    radius: player.isPlaying ? 30 : 12,
-                    y: player.isPlaying ? 18 : 6
+                    color: .black.opacity(player.isPlaying ? 0.50 : 0.24),
+                    radius: player.isPlaying ? 28 : 12,
+                    y: player.isPlaying ? 16 : 6
                 )
                 .animation(
                     settings.reduceAnimations ? nil : .spring(response: 0.46 / max(settings.animationSpeed, 0.25), dampingFraction: 0.76),
@@ -151,6 +182,8 @@ struct NowPlayingView: View {
                 )
             }
             .frame(maxWidth: .infinity)
+            .contentShape(Rectangle())
+            .highPriorityGesture(horizontalTrackSwipeGesture(containerWidth: containerWidth))
 
             if let err = player.playbackError {
                 Text(err)
@@ -163,6 +196,61 @@ struct NowPlayingView: View {
             }
             Spacer(minLength: 4)
         }
+    }
+
+    /// Horizontal swipe gesture on the artwork stage to skip to next/previous song
+    /// without interfering with vertical sheet dismissal.
+    private func horizontalTrackSwipeGesture(containerWidth: CGFloat) -> some Gesture {
+        DragGesture(minimumDistance: 18)
+            .onChanged { value in
+                let dx = value.translation.width
+                let dy = value.translation.height
+                if !isHorizontalSwiping {
+                    guard abs(dx) > abs(dy) * 1.15 else { return }
+                    isHorizontalSwiping = true
+                }
+                // Soft rubber-band damping for smooth physical feel
+                swipeOffset = max(-containerWidth * 0.45, min(containerWidth * 0.45, dx * 0.78))
+            }
+            .onEnded { value in
+                guard isHorizontalSwiping else {
+                    swipeOffset = 0
+                    return
+                }
+                isHorizontalSwiping = false
+                let dx = value.translation.width
+                let predicted = value.predictedEndTranslation.width
+                let triggerNext = dx < -60 || predicted < -115
+                let triggerPrev = dx > 60 || predicted > 115
+
+                if triggerNext || triggerPrev {
+                    let haptic = UIImpactFeedbackGenerator(style: .light)
+                    haptic.impactOccurred()
+
+                    let exitX: CGFloat = triggerNext ? -containerWidth * 0.55 : containerWidth * 0.55
+                    let entryX: CGFloat = triggerNext ? containerWidth * 0.28 : -containerWidth * 0.28
+
+                    withAnimation(.easeIn(duration: 0.14)) {
+                        swipeOffset = exitX
+                    }
+                    if triggerNext {
+                        player.next()
+                    } else {
+                        player.previous()
+                    }
+                    Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(130))
+                        swipeOffset = entryX
+                        withAnimation(.spring(response: 0.36, dampingFraction: 0.82)) {
+                            swipeOffset = 0
+                        }
+                    }
+                } else {
+                    withAnimation(.spring(response: 0.34, dampingFraction: 0.82)) {
+                        swipeOffset = 0
+                    }
+                }
+            }
     }
 
     /// YouTube-style Ambient Mode halo scaled proportionally to fit portrait phone screens cleanly.
@@ -179,6 +267,7 @@ struct NowPlayingView: View {
                     .resizable()
                     .scaledToFill()
                     .frame(width: imageFrame, height: imageFrame)
+                    .clipped()
                     .saturation(1.65)
                     .brightness(0.06)
                     .blur(radius: 48)
