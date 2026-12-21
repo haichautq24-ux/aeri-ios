@@ -118,68 +118,107 @@ struct HomeView: View {
 
     @ViewBuilder
     private var recentlyPlayedSection: some View {
-        let recent = history.recentTracks(limit: 12)
-        if !recent.isEmpty {
+        let items = Array(history.recentItems.prefix(12))
+        if !items.isEmpty {
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Nghe gần đây")
                             .font(.title3.bold())
                             .foregroundStyle(.white)
-                        Text("Từ lịch sử nghe nhạc của bạn")
+                        Text("Playlist hoặc bài hát bạn vừa nghe")
                             .font(.caption)
                             .foregroundStyle(.white.opacity(0.6))
                     }
                     Spacer()
-                    Button {
-                        player.playQueue(recent, startAt: 0)
-                    } label: {
-                        Text("Phát tất cả")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 6)
-                            .background(.white.opacity(0.14), in: Capsule())
-                    }
-                    .buttonStyle(.plain)
                 }
                 .padding(.horizontal)
 
                 ScrollView(.horizontal, showsIndicators: false) {
                     LazyHStack(alignment: .top, spacing: 13) {
-                        ForEach(Array(recent.enumerated()), id: \.element.id) { idx, track in
-                            Button {
-                                player.play(track: track, inQueue: recent)
-                            } label: {
-                                VStack(alignment: .leading, spacing: 6) {
-                                    ZStack(alignment: .bottomTrailing) {
-                                        ArtworkImage(
-                                            url: track.highResArtworkURL ?? track.thumbnailURL,
-                                            size: 134,
-                                            cornerRadius: 12
-                                        )
-                                        .shadow(color: .black.opacity(0.24), radius: 8, y: 4)
+                        ForEach(Array(items.enumerated()), id: \.element.id) { idx, item in
+                            Group {
+                                switch item {
+                                case let .track(track):
+                                    Button {
+                                        player.play(track: track)
+                                    } label: {
+                                        VStack(alignment: .leading, spacing: 6) {
+                                            ZStack(alignment: .bottomTrailing) {
+                                                ArtworkImage(
+                                                    url: track.highResArtworkURL ?? track.thumbnailURL,
+                                                    size: 134,
+                                                    cornerRadius: 12
+                                                )
+                                                .shadow(color: .black.opacity(0.24), radius: 8, y: 4)
 
-                                        Image(systemName: "play.fill")
-                                            .font(.caption2.bold())
-                                            .foregroundStyle(.black)
-                                            .frame(width: 26, height: 26)
-                                            .background(.white.opacity(0.92), in: Circle())
-                                            .padding(8)
+                                                Image(systemName: "play.fill")
+                                                    .font(.caption2.bold())
+                                                    .foregroundStyle(.black)
+                                                    .frame(width: 26, height: 26)
+                                                    .background(.white.opacity(0.92), in: Circle())
+                                                    .padding(8)
+                                            }
+
+                                            Text(track.title)
+                                                .font(.subheadline.weight(.semibold))
+                                                .foregroundStyle(.white)
+                                                .lineLimit(1)
+                                            Text(track.artistLine)
+                                                .font(.caption)
+                                                .foregroundStyle(.white.opacity(0.65))
+                                                .lineLimit(1)
+                                        }
+                                        .frame(width: 134)
                                     }
+                                    .buttonStyle(.plain)
 
-                                    Text(track.title)
-                                        .font(.subheadline.weight(.semibold))
-                                        .foregroundStyle(.white)
-                                        .lineLimit(1)
-                                    Text(track.artistLine)
-                                        .font(.caption)
-                                        .foregroundStyle(.white.opacity(0.65))
-                                        .lineLimit(1)
+                                case let .playlist(record):
+                                    NavigationLink(value: record.browseTarget) {
+                                        VStack(alignment: .leading, spacing: 6) {
+                                            ZStack(alignment: .bottomLeading) {
+                                                ArtworkImage(
+                                                    url: record.highResArtworkURL,
+                                                    size: 134,
+                                                    cornerRadius: 12
+                                                )
+                                                .shadow(color: .black.opacity(0.24), radius: 8, y: 4)
+
+                                                LinearGradient(
+                                                    colors: [.clear, .black.opacity(0.72)],
+                                                    startPoint: .center,
+                                                    endPoint: .bottom
+                                                )
+                                                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+
+                                                HStack(spacing: 4) {
+                                                    Image(systemName: "music.note.list")
+                                                        .font(.system(size: 9, weight: .bold))
+                                                    Text(record.typeBadge)
+                                                        .font(.system(size: 9, weight: .bold))
+                                                }
+                                                .foregroundStyle(.white)
+                                                .padding(.horizontal, 7)
+                                                .padding(.vertical, 3)
+                                                .background(.black.opacity(0.55), in: Capsule())
+                                                .padding(8)
+                                            }
+                                            .frame(width: 134, height: 134)
+
+                                            Text(record.title)
+                                                .font(.subheadline.weight(.semibold))
+                                                .foregroundStyle(.white)
+                                                .lineLimit(1)
+                                            Text(record.subtitle.isEmpty ? "\(record.tracks.count) bài hát" : record.subtitle)
+                                                .font(.caption)
+                                                .foregroundStyle(.white.opacity(0.65))
+                                                .lineLimit(1)
+                                        }
+                                        .frame(width: 134)
+                                    }
+                                    .buttonStyle(.plain)
                                 }
-                                .frame(width: 134)
                             }
-                            .buttonStyle(.plain)
                             .aeriArrive(index: idx, rise: 12)
                         }
                     }

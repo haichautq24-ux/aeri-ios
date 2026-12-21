@@ -248,174 +248,6 @@ final class RecommendationEngine {
         self.personalizedShelves = shelves
     }
 
-    // MARK: - Spotify-Style Next-Track Radio Ranker (Preserves Remixes & Covers)
-
-    /// Detects remixes, covers, mashups, live or alternate versions solely for vibe continuity —
-    /// NEVER used to filter tracks out.
-    nonisolated static func isRemixOrCover(_ track: Track) -> Bool {
-        let text = "\(track.title) \(track.albumTitle ?? "")".lowercased()
-        let markers = [
-            "remix", "cover", "mashup", "mix)", "mix]", "lofi", "lo-fi",
-            "acoustic", "sped up", "slowed", "live", "bootleg", "edit",
-            "ver.", "version", "piano", "guitar", "flip", "rework"
-        ]
-        return markers.contains(where: { text.contains($0) })
-    }
-
-    /// Ranks upcoming tracks like Spotify's Autoplay / Track Radio:
-    /// - Blends multi-source Radio + Related candidates
-    /// - Keeps ALL remixes and covers intact (deduplicates only by exact `videoId`, never by title)
-    /// - Scores by source position, cross-source consensus, seed genre cohesion, user taste affinity, and novelty
-    /// - Applies greedy artist spacing so the same artist doesn't repeat back-to-back
-    nonisolated static func rankSpotifyNextTracks(
-        seed: Track,
-        radioCandidates: [Track],
-        relatedCandidates: [Track] = [],
-        historyEntries: [HistoryEntry] = [],
-        existingIds: Set<String> = [],
-        dislikedIds: Set<String> = [],
-        hideExplicit: Bool = false,
-        limit: Int = 24
-    ) -> [Track] {
-        var blocked = existingIds
-        blocked.insert(seed.id)
-        blocked.formUnion(dislikedIds)
-
-        var radioRank: [String: Int] = [:]
-        for (idx, t) in radioCandidates.enumerated() where radioRank[t.id] == nil {
-            radioRank[t.id] = idx
-        }
-        var relatedRank: [String: Int] = [:]
-        for (idx, t) in relatedCandidates.enumerated() where relatedRank[t.id] == nil {
-            relatedRank[t.id] = idx
-        }
-
-        let uniquePool = deduplicateTracks(radioCandidates + relatedCandidates).filter { track in
-            !blocked.contains(track.id) && (!hideExplicit || !track.isExplicit)
-        }
-        guard !uniquePool.isEmpty else { return [] }
-
-        let seedGenres = Set(ListeningHistoryStore.detectGenres(for: seed))
-        let seedIsRemixOrCover = isRemixOrCover(seed)
-
-        // Build lightweight user taste & recent-play profiles from listening history
-        var recentHistoryRank: [String: Int] = [:]
-        var userGenreWeights: [MusicGenre: Double] = [:]
-        var userArtistWeights: [String: Double] = [:]
-        for (idx, entry) in historyEntries.prefix(60).enumerated() {
-            if idx < 20, recentHistoryRank[entry.track.id] == nil {
-                recentHistoryRank[entry.track.id] = idx
-            }
-            let w = min(Double(entry.playCount), 6.0)
-            let genres = entry.genres.isEmpty ? ListeningHistoryStore.detectGenres(for: entry.track) : entry.genres
-            for g in genres {
-                userGenreWeights[g, default: 0] += w
-            }
-            let artistKey = primaryArtistKey(for: entry.track)
-            if !artistKey.isEmpty {
-                userArtistWeights[artistKey, default: 0] += w
-            }
-        }
-        let maxGenreW = max(userGenreWeights.values.max() ?? 1.0, 1.0)
-        let maxArtistW = max(userArtistWeights.values.max() ?? 1.0, 1.0)
-
-        struct ScoredCandidate {
-            let track: Track
-            let artistKey: String
-            let baseScore: Double
-        }
-
-        var remaining: [ScoredCandidate] = uniquePool.map { track in
-            var score = 0.0
-
-            if let rIdx = radioRank[track.id] {
-                score += max(0.5, 3.4 - Double(rIdx) * 0.13)
-            }
-            if let relIdx = relatedRank[track.id] {
-                score += max(0.4, 2.6 - Double(relIdx) * 0.12)
-            }
-            if radioRank[track.id] != nil && relatedRank[track.id] != nil {
-                score += 2.1 // Multi-source consensus
-            }
-
-            // Sonic / genre cohesion with the currently playing seed track
-            let candidateGenres = ListeningHistoryStore.detectGenres(for: track)
-            let sharedCount = candidateGenres.filter { seedGenres.contains($0) }.count
-            score += Double(sharedCount) * 1.8
-
-            // Vibe continuity when user started from a remix/cover; zero penalty otherwise
-            if seedIsRemixOrCover && isRemixOrCover(track) {
-                score += 1.6
-            }
-
-            // Personalization from listening history
-            let artistKey = primaryArtistKey(for: track)
-            if let bestGenreW = candidateGenres.compactMap({ userGenreWeights[$0] }).max() {
-                score += (bestGenreW / maxGenreW) * 0.9
-            }
-            if !artistKey.isEmpty, let aW = userArtistWeights[artistKey] {
-                score += (aW / maxArtistW) * 1.0
-            }
-
-            // Novelty: gently push down songs played just moments ago, lift fresh discoveries
-            if let recentIdx = recentHistoryRank[track.id] {
-                score -= (recentIdx < 5) ? 2.6 : 0.9
-            } else {
-                score += 0.55
-            }
-
-            return ScoredCandidate(track: track, artistKey: artistKey, baseScore: score)
-        }
-
-        // Greedy Spotify-style artist-spacing pass so artists flow naturally without monotonous clumps
-        var ordered: [Track] = []
-        var recentArtists: [String] = []
-        let seedArtist = primaryArtistKey(for: seed)
-        if !seedArtist.isEmpty {
-            recentArtists.append(seedArtist)
-        }
-
-        while !remaining.isEmpty && ordered.count < limit {
-            var bestIndex = 0
-            var bestAdjusted = -Double.infinity
-
-            for (idx, item) in remaining.enumerated() {
-                var adjusted = item.baseScore
-                if !item.artistKey.isEmpty {
-                    if recentArtists.last == item.artistKey {
-                        adjusted -= 4.0
-                    } else if recentArtists.suffix(2).contains(item.artistKey) {
-                        adjusted -= 2.1
-                    } else if recentArtists.suffix(3).contains(item.artistKey) {
-                        adjusted -= 1.0
-                    }
-                }
-                if adjusted > bestAdjusted {
-                    bestAdjusted = adjusted
-                    bestIndex = idx
-                }
-            }
-
-            let chosen = remaining.remove(at: bestIndex)
-            ordered.append(chosen.track)
-            if !chosen.artistKey.isEmpty {
-                recentArtists.append(chosen.artistKey)
-            }
-        }
-
-        return ordered
-    }
-
-    nonisolated private static func primaryArtistKey(for track: Track) -> String {
-        let raw = (track.artists.first?.name ?? track.artistLine)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .lowercased()
-        if raw.isEmpty || raw == "nghệ sĩ không rõ" || raw == "unknown artist" {
-            return ""
-        }
-        return raw
-    }
-
     // MARK: - Cross-Playlist Exclusive Track Allocator
 
     struct PlaylistCandidate: Sendable {
@@ -501,6 +333,88 @@ final class RecommendationEngine {
             }
         }
         return out
+    }
+
+    /// Spotify-style Up Next queue builder:
+    /// - Explicitly keeps remixes, covers, live, and acoustic editions (never filtered out).
+    /// - Deduplicates only exact `videoId`s so original + remix/cover versions can coexist.
+    /// - Demotes recently played tracks while blending core radio affinity with artist/remix/cover matches
+    ///   in a natural 2:1 Spotify pacing without repeating the same artist more than twice in a row.
+    nonisolated static func buildSpotifyStyleQueue(
+        seed: Track,
+        radioTracks: [Track],
+        relatedTracks: [Track],
+        existingQueueIds: Set<String> = [],
+        recentTrackIds: Set<String> = [],
+        hideExplicit: Bool = false,
+        limit: Int = 20
+    ) -> [Track] {
+        var blocked = existingQueueIds
+        blocked.insert(seed.id)
+
+        func cleanPool(_ source: [Track]) -> [Track] {
+            deduplicateTracks(source).filter { track in
+                !blocked.contains(track.id) && (!hideExplicit || !track.isExplicit)
+            }
+        }
+
+        let radioClean = cleanPool(radioTracks)
+        let radioIds = Set(radioClean.map(\.id))
+        let relatedClean = cleanPool(relatedTracks).filter { !radioIds.contains($0.id) }
+
+        var freshRadio = radioClean.filter { !recentTrackIds.contains($0.id) }
+        var freshRelated = relatedClean.filter { !recentTrackIds.contains($0.id) }
+        let recycledFallback = radioClean.filter { recentTrackIds.contains($0.id) }
+            + relatedClean.filter { recentTrackIds.contains($0.id) }
+
+        var result: [Track] = []
+        result.reserveCapacity(limit)
+        var lastArtist = (seed.artists.first?.name ?? "").lowercased()
+        var sameArtistStreak = 1
+
+        func popNext(from list: inout [Track]) -> Track? {
+            guard !list.isEmpty else { return nil }
+            if sameArtistStreak >= 2, !lastArtist.isEmpty,
+               let diffIdx = list.firstIndex(where: { ($0.artists.first?.name ?? "").lowercased() != lastArtist }) {
+                return list.remove(at: diffIdx)
+            }
+            return list.removeFirst()
+        }
+
+        func appendPicked(_ track: Track) {
+            result.append(track)
+            let artist = (track.artists.first?.name ?? "").lowercased()
+            if !artist.isEmpty && artist == lastArtist {
+                sameArtistStreak += 1
+            } else {
+                lastArtist = artist
+                sameArtistStreak = 1
+            }
+        }
+
+        // Spotify-style 2:1 cadence: 2 collaborative radio vibe tracks + 1 artist/remix/cover affinity track
+        var step = 0
+        while result.count < limit && (!freshRadio.isEmpty || !freshRelated.isEmpty) {
+            let preferRelated = (step % 3 == 2)
+            if preferRelated, let pick = popNext(from: &freshRelated) {
+                appendPicked(pick)
+            } else if let pick = popNext(from: &freshRadio) {
+                appendPicked(pick)
+            } else if let pick = popNext(from: &freshRelated) {
+                appendPicked(pick)
+            }
+            step += 1
+        }
+
+        if result.count < limit {
+            let usedIds = Set(result.map(\.id))
+            for track in recycledFallback where !usedIds.contains(track.id) {
+                result.append(track)
+                if result.count >= limit { break }
+            }
+        }
+
+        return result
     }
 
     nonisolated private static func featuredArtistSummary(from tracks: [Track]) -> String {

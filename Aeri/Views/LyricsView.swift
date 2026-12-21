@@ -57,10 +57,14 @@ struct LyricsView: View {
                                 }
                             }
 
-                            Text("Nguồn lời bài hát: \(lyrics.providerName)")
-                                .font(.caption)
-                                .foregroundStyle(.white.opacity(0.45))
-                                .padding(.top, 20)
+                            HStack(spacing: 8) {
+                                Text("Nguồn: \(lyrics.providerName)")
+                                Text("•")
+                                Text(syncLabel(for: lyrics.syncKind))
+                            }
+                            .font(.caption)
+                            .foregroundStyle(.white.opacity(0.48))
+                            .padding(.top, 20)
                         }
                         .padding(.vertical, 76)
                     }
@@ -82,6 +86,11 @@ struct LyricsView: View {
                             endPoint: .bottom
                         )
                     )
+                    .onAppear {
+                        if let activeIdx, lyrics.lines.indices.contains(activeIdx) {
+                            proxy.scrollTo(lyrics.lines[activeIdx].id, anchor: .center)
+                        }
+                    }
                     .onChange(of: activeIdx) { _, newIndex in
                         guard !isUserBrowsing, let newIndex, lyrics.lines.indices.contains(newIndex) else { return }
                         let anim: Animation = settings.reduceAnimations
@@ -176,6 +185,14 @@ struct LyricsView: View {
         }
     }
 
+    private func syncLabel(for kind: LyricsSyncKind) -> String {
+        switch kind {
+        case .word: return "Đồng bộ từng chữ"
+        case .line: return "Đồng bộ thời gian thực"
+        case .unsynced: return "Lời văn bản"
+        }
+    }
+
     private func activeLineIndex(in lyrics: LyricsResult, atMs ms: Int) -> Int? {
         guard lyrics.syncKind != .unsynced else { return nil }
         return lyrics.lines.lastIndex(where: { $0.startMs <= ms })
@@ -199,7 +216,8 @@ private struct ActiveKaraokeLineView: View {
     }
 
     var body: some View {
-        let paused = !player.isPlaying || settings.reduceAnimations
+        // Keep real-time playback clock ticking whenever audio is playing (even if reduceAnimations is enabled)
+        let paused = !player.isPlaying
         let spans = wordSpans
         TimelineView(.animation(paused: paused)) { _ in
             let clockSec = player.livePlaybackTime() + settings.lyricsOffsetSeconds + leadSec
@@ -294,7 +312,7 @@ private struct ActiveInstrumentalRow: View {
 
     var body: some View {
         if isActive {
-            let paused = !player.isPlaying || settings.reduceAnimations
+            let paused = !player.isPlaying
             TimelineView(.animation(paused: paused)) { _ in
                 let clockSec = player.livePlaybackTime() + settings.lyricsOffsetSeconds + leadSec
                 dotsContent(clockSec: clockSec)

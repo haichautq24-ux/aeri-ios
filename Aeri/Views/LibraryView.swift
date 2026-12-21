@@ -6,6 +6,7 @@ struct LibraryView: View {
     @Environment(SessionStore.self) private var sessionStore
     @Environment(SettingsStore.self) private var settings
     @Environment(ListeningHistoryStore.self) private var history
+    @Environment(SavedPlaylistsStore.self) private var savedPlaylists
 
     @State private var showLoginSheet = false
     @State private var playlists: [MediaCard] = []
@@ -52,6 +53,13 @@ struct LibraryView: View {
                     }
 
                     NavigationLink {
+                        SavedPlaylistsLibraryView()
+                    } label: {
+                        categoryRow(title: "Danh sách phát đã lưu", systemImage: "bookmark.fill", count: savedPlaylists.savedPlaylists.count)
+                    }
+                    Divider().background(.white.opacity(0.12)).padding(.leading, 52)
+
+                    NavigationLink {
                         DownloadedTracksView()
                     } label: {
                         categoryRow(title: "Đã tải xuống (.m4a)", systemImage: "arrow.down.circle.fill", count: downloads.downloads.count)
@@ -73,7 +81,24 @@ struct LibraryView: View {
                         .padding(.horizontal)
                 }
 
-                let recentCards = Array((playlists + albums).prefix(12))
+                let localSavedCards: [MediaCard] = savedPlaylists.savedPlaylists.map { rec in
+                    MediaCard(
+                        id: "saved-\(rec.id)",
+                        title: rec.title,
+                        subtitle: rec.subtitle.isEmpty ? "\(rec.tracks.count) bài hát" : rec.subtitle,
+                        thumbnailURL: rec.highResArtworkURL,
+                        isRound: false,
+                        target: rec.browseTarget
+                    )
+                }
+                let localSavedIds = Set(savedPlaylists.savedPlaylists.map(\.id))
+                let remoteUnique = (playlists + albums).filter { card in
+                    switch card.target {
+                    case let .playlist(id), let .album(id): return !localSavedIds.contains(id)
+                    default: return true
+                    }
+                }
+                let recentCards = Array((localSavedCards + remoteUnique).prefix(12))
                 if !recentCards.isEmpty {
                     VStack(alignment: .leading, spacing: 14) {
                         Text("Thêm gần đây")
@@ -300,6 +325,64 @@ private struct LibraryCardCollectionView: View {
         }
         .aeriBackdrop()
         .navigationTitle(title)
+    }
+}
+
+private struct SavedPlaylistsLibraryView: View {
+    @Environment(AudioPlayerManager.self) private var player
+    @Environment(SavedPlaylistsStore.self) private var savedPlaylists
+
+    var body: some View {
+        List {
+            if savedPlaylists.savedPlaylists.isEmpty {
+                ContentUnavailableView(
+                    "Chưa có danh sách phát đã lưu",
+                    systemImage: "bookmark",
+                    description: Text("Mở bất kỳ playlist, album hoặc Mix nào rồi bấm \"Lưu vào thư viện\" để lưu lại tại đây.")
+                )
+                .listRowBackground(Color.clear)
+            } else {
+                ForEach(savedPlaylists.savedPlaylists) { record in
+                    NavigationLink(value: record.browseTarget) {
+                        HStack(spacing: 12) {
+                            ArtworkImage(url: record.highResArtworkURL, size: 54, cornerRadius: 10)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(record.title)
+                                    .font(.body.weight(.semibold))
+                                    .foregroundStyle(.white)
+                                    .lineLimit(1)
+                                Text("\(record.typeBadge) • \(record.tracks.count) bài hát")
+                                    .font(.caption)
+                                    .foregroundStyle(.white.opacity(0.65))
+                                    .lineLimit(1)
+                            }
+                            Spacer()
+                            if !record.tracks.isEmpty {
+                                Button {
+                                    player.playQueue(record.tracks, startAt: 0, sourcePlaylist: record)
+                                } label: {
+                                    Image(systemName: "play.circle.fill")
+                                        .font(.title2)
+                                        .foregroundStyle(.white.opacity(0.88))
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(.vertical, 4)
+                    }
+                    .listRowBackground(Color.white.opacity(0.06))
+                    .swipeActions(edge: .trailing) {
+                        Button("Bỏ lưu", role: .destructive) {
+                            Task { await savedPlaylists.toggleSave(record) }
+                        }
+                    }
+                }
+            }
+        }
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+        .aeriBackdrop()
+        .navigationTitle("Danh sách phát đã lưu")
     }
 }
 

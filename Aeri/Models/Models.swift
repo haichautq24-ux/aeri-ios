@@ -204,6 +204,105 @@ struct AutoPlaylist: Identifiable, Hashable, Sendable {
     }
 }
 
+struct SavedPlaylistRecord: Identifiable, Codable, Hashable, Sendable {
+    let id: String
+    let title: String
+    let subtitle: String
+    let thumbnailURL: URL?
+    let isAlbum: Bool
+    let isAutoMix: Bool
+    let tracks: [Track]
+    let savedAt: Date
+
+    init(
+        id: String,
+        title: String,
+        subtitle: String,
+        thumbnailURL: URL?,
+        isAlbum: Bool,
+        isAutoMix: Bool,
+        tracks: [Track],
+        savedAt: Date = Date()
+    ) {
+        self.id = id
+        self.title = title
+        self.subtitle = subtitle
+        self.thumbnailURL = thumbnailURL
+        self.isAlbum = isAlbum
+        self.isAutoMix = isAutoMix
+        self.tracks = tracks
+        self.savedAt = savedAt
+    }
+
+    var highResArtworkURL: URL? {
+        if let thumbnailURL {
+            return URL.sizedYouTubeThumbnail(thumbnailURL.absoluteString, size: 480)
+        }
+        return tracks.first?.highResArtworkURL ?? tracks.first?.thumbnailURL
+    }
+
+    var coverURLs: [URL] {
+        Array(tracks.compactMap { $0.highResArtworkURL ?? $0.thumbnailURL }.prefix(4))
+    }
+
+    var browseTarget: BrowseTarget {
+        if isAutoMix { return .autoPlaylist(id: id) }
+        return isAlbum ? .album(id: id) : .playlist(id: id)
+    }
+
+    var typeBadge: String {
+        if isAutoMix { return "Mix" }
+        return isAlbum ? "Đĩa nhạc" : "Danh sách phát"
+    }
+
+    func toAutoPlaylist() -> AutoPlaylist {
+        AutoPlaylist(
+            id: id,
+            title: title,
+            subtitle: subtitle,
+            genre: nil,
+            seedLabel: subtitle.isEmpty ? "Danh sách phát đã lưu" : subtitle,
+            tracks: tracks
+        )
+    }
+}
+
+enum RecentPlayedItem: Identifiable, Codable, Hashable, Sendable {
+    case track(Track)
+    case playlist(SavedPlaylistRecord)
+
+    var id: String {
+        switch self {
+        case let .track(t): return "track-\(t.id)"
+        case let .playlist(p): return "playlist-\(p.id)"
+        }
+    }
+}
+
+enum AudioQuality: String, CaseIterable, Identifiable, Codable, Sendable {
+    case low = "Thấp"
+    case medium = "Trung bình"
+    case high = "Cao"
+
+    var id: String { rawValue }
+
+    var detailDescription: String {
+        switch self {
+        case .low: return "HE-AAC ~48 kbps • Tiết kiệm dữ liệu tối đa"
+        case .medium: return "AAC ~128 kbps • Cân bằng chất lượng & dung lượng"
+        case .high: return "AAC HLS ~256 kbps • Âm thanh rõ nét nhất"
+        }
+    }
+
+    var badgeLabel: String {
+        switch self {
+        case .low: return "AAC · THẤP"
+        case .medium: return "AAC · TB"
+        case .high: return "AAC · CAO"
+        }
+    }
+}
+
 struct PersonalizedTrackShelf: Identifiable, Sendable {
     let id: String
     let title: String
@@ -301,56 +400,6 @@ struct StreamSource: Sendable {
     let itag: Int
     let durationSeconds: Double?
     let userAgent: String
-    let resolvedQuality: AudioQuality
-
-    init(
-        url: URL,
-        isHLS: Bool,
-        itag: Int,
-        durationSeconds: Double?,
-        userAgent: String,
-        resolvedQuality: AudioQuality = .high
-    ) {
-        self.url = url
-        self.isHLS = isHLS
-        self.itag = itag
-        self.durationSeconds = durationSeconds
-        self.userAgent = userAgent
-        self.resolvedQuality = resolvedQuality
-    }
-}
-
-enum AudioQuality: String, CaseIterable, Identifiable, Codable, Sendable {
-    case low = "Thấp"
-    case medium = "Trung bình"
-    case high = "Cao"
-
-    var id: String { rawValue }
-
-    var subtitle: String {
-        switch self {
-        case .low: return "~48 kbps • Tiết kiệm dữ liệu"
-        case .medium: return "~128 kbps • Cân bằng"
-        case .high: return "~256 kbps / HLS • Rõ nét nhất"
-        }
-    }
-
-    var badgeText: String {
-        switch self {
-        case .low: return "AAC · THẤP"
-        case .medium: return "AAC · TRUNG BÌNH"
-        case .high: return "AAC · CAO"
-        }
-    }
-
-    /// Hint passed to AVPlayerItem.preferredPeakBitRate (0 = unlimited).
-    var peakBitRate: Double {
-        switch self {
-        case .low: return 64_000
-        case .medium: return 140_000
-        case .high: return 0
-        }
-    }
 }
 
 struct LyricWord: Identifiable, Hashable, Codable, Sendable {

@@ -250,7 +250,10 @@ actor InnerTubeClient {
 
     // MARK: - Audio Stream Resolution (VISIONOS + HLS + IOS_PRODUCER)
 
-    /// Resolves an iOS AVPlayer-compatible audio stream honoring the requested AudioQuality tier.
+    /// Resolves an iOS AVPlayer-compatible audio stream honoring the requested quality tier:
+    /// - `.low`: HE-AAC itag 139 (~48 kbps, minimal data usage) -> fallback 140 -> HLS 234
+    /// - `.medium`: AAC-LC itag 140 (~128 kbps) -> fallback HLS 234 -> 139
+    /// - `.high`: HLS audio itag 234 (highest AAC stream) -> fallback 140 -> 139
     func resolvePlayableStream(videoId: String, quality: AudioQuality = .high) async throws -> StreamSource {
         let cfg = await ensureWebConfig()
         do {
@@ -272,26 +275,17 @@ actor InnerTubeClient {
     private func pickStream(from resp: [String: Any], userAgent: String, quality: AudioQuality) async -> StreamSource? {
         switch quality {
         case .low:
-            if let lowAAC = pickAACStream(from: resp, userAgent: userAgent, preferredItags: [139]) {
-                return lowAAC
+            if let aacLow = pickAACStream(from: resp, userAgent: userAgent, preferredItags: [139, 140]) {
+                return aacLow
             }
-            if let lowHLS = await pickHLSStream(from: resp, userAgent: userAgent, preferredGroups: ["233", "234"], requestedQuality: .low) {
-                return lowHLS
-            }
-            return pickAACStream(from: resp, userAgent: userAgent, preferredItags: [140])
+            return await pickHLSStream(from: resp, userAgent: userAgent)
         case .medium:
-            if let medAAC = pickAACStream(from: resp, userAgent: userAgent, preferredItags: [140]) {
-                return medAAC
+            if let aacMed = pickAACStream(from: resp, userAgent: userAgent, preferredItags: [140, 139]) {
+                return aacMed
             }
-            if let hls = await pickHLSStream(from: resp, userAgent: userAgent, preferredGroups: ["234", "233"], requestedQuality: .medium) {
-                return hls
-            }
-            return pickAACStream(from: resp, userAgent: userAgent, preferredItags: [139])
+            return await pickHLSStream(from: resp, userAgent: userAgent)
         case .high:
-            if let highAAC = pickAACStream(from: resp, userAgent: userAgent, preferredItags: [141]) {
-                return highAAC
-            }
-            if let hls = await pickHLSStream(from: resp, userAgent: userAgent, preferredGroups: ["234", "233"], requestedQuality: .high) {
+            if let hls = await pickHLSStream(from: resp, userAgent: userAgent) {
                 return hls
             }
             return pickAACStream(from: resp, userAgent: userAgent, preferredItags: [140, 139])
@@ -419,12 +413,7 @@ actor InnerTubeClient {
         return json
     }
 
-    private func pickHLSStream(
-        from resp: [String: Any],
-        userAgent: String,
-        preferredGroups: [String] = ["234", "233"],
-        requestedQuality: AudioQuality = .high
-    ) async -> StreamSource? {
+    private func pickHLSStream(from resp: [String: Any], userAgent: String) async -> StreamSource? {
         guard let masterString = resp.dict("streamingData")?.string("hlsManifestUrl"),
               let masterURL = URL(string: masterString) else {
             return nil
@@ -438,22 +427,16 @@ actor InnerTubeClient {
         var req = URLRequest(url: masterURL)
         req.setValue(userAgent, forHTTPHeaderField: "User-Agent")
         if let (data, _) = try? await http.data(for: req),
-           let masterText = String(data: data, encoding: .utf8) {
-            for group in preferredGroups {
-                if let audioMediaURI = Self.parseHLSAudioPlaylist(master: masterText, group: group, preferredTrackId: originalTrackId),
-                   let mediaURL = URL(string: audioMediaURI) {
-                    let itag = Int(group) ?? 234
-                    let resolved: AudioQuality = (group == "233") ? .low : requestedQuality
-                    return StreamSource(
-                        url: mediaURL,
-                        isHLS: true,
-                        itag: itag,
-                        durationSeconds: durationMs.map { $0 / 1000.0 },
-                        userAgent: userAgent,
-                        resolvedQuality: resolved
-                    )
-                }
-            }
+           let masterText = String(data: data, encoding: .utf8),
+           let audioMediaURI = Self.parseHLSAudioPlaylist(master: masterText, group: "234", preferredTrackId: originalTrackId),
+           let mediaURL = URL(string: audioMediaURI) {
+            return StreamSource(
+                url: mediaURL,
+                isHLS: true,
+                itag: 234,
+                durationSeconds: durationMs.map { $0 / 1000.0 },
+                userAgent: userAgent
+            )
         }
 
         return StreamSource(
@@ -461,35 +444,23 @@ actor InnerTubeClient {
             isHLS: true,
             itag: 234,
             durationSeconds: durationMs.map { $0 / 1000.0 },
-            userAgent: userAgent,
-            resolvedQuality: requestedQuality
+            userAgent: userAgent
         )
     }
 
-    private func pickAACStream(
-        from resp: [String: Any],
-        userAgent: String,
-        preferredItags: [Int] = [140, 139]
-    ) -> StreamSource? {
+    private func pickAACStream(from resp: [String: Any], userAgent: String, preferredItags: [Int] = [140, 139]) -> StreamSource? {
         let formats = resp.dict("streamingData")?.array("adaptiveFormats") ?? []
         for itag in preferredItags {
             if let fmt = Self.pickOriginalFormat(formats: formats, itag: itag),
                let urlStr = fmt.string("url"),
                let url = URL(string: urlStr) {
                 let durMs = Double(fmt.string("approxDurationMs") ?? "")
-                let resolved: AudioQuality
-                switch itag {
-                case 139: resolved = .low
-                case 140: resolved = .medium
-                default: resolved = .high
-                }
                 return StreamSource(
                     url: url,
                     isHLS: false,
                     itag: itag,
                     durationSeconds: durMs.map { $0 / 1000.0 },
-                    userAgent: userAgent,
-                    resolvedQuality: resolved
+                    userAgent: userAgent
                 )
             }
         }
@@ -919,17 +890,6 @@ actor InnerTubeClient {
     // MARK: - Radio / Autoplay & Like
 
     func fetchRadio(videoId: String, limit: Int = 20) async throws -> [Track] {
-        let (radio, _) = try await fetchRadioPanel(videoId: videoId, limit: limit, includeRelatedTab: false)
-        return radio
-    }
-
-    /// Fetches both YouTube Music's Up Next radio AND its Related tab (`MPTR...`, including covers & remixes)
-    /// to feed Spotify-style next-track recommendation scoring.
-    func fetchRadioAndRelated(videoId: String, limit: Int = 25) async throws -> (radio: [Track], related: [Track]) {
-        try await fetchRadioPanel(videoId: videoId, limit: limit, includeRelatedTab: true)
-    }
-
-    private func fetchRadioPanel(videoId: String, limit: Int, includeRelatedTab: Bool) async throws -> (radio: [Track], related: [Track]) {
         let body: [String: Any] = [
             "playlistId": "RDAMVM\(videoId)",
             "params": "wAEB8gECeAE%3D",
@@ -938,14 +898,12 @@ actor InnerTubeClient {
             "tunerSettingValue": "AUTOMIX_SETTING_NORMAL"
         ]
         let json = try await callWebRemix(endpoint: "next", body: body, authenticated: true)
-        let tabs = json
+        let items = json
             .dict("contents")?
             .dict("singleColumnMusicWatchNextResultsRenderer")?
             .dict("tabbedRenderer")?
             .dict("watchNextTabbedResultsRenderer")?
-            .array("tabs") ?? []
-
-        let items = tabs
+            .array("tabs")
             .first?
             .dict("tabRenderer")?
             .dict("content")?
@@ -974,37 +932,7 @@ actor InnerTubeClient {
                 thumbnailURL: thumb
             )
         }
-
-        var relatedTracks: [Track] = []
-        if includeRelatedTab,
-           let relatedBrowseId = tabs.compactMap({
-               $0.dict("tabRenderer")?.dict("endpoint")?.dict("browseEndpoint")?.string("browseId")
-           }).first(where: { $0.hasPrefix("MPTR") }),
-           let relJSON = try? await callWebRemix(endpoint: "browse", body: ["browseId": relatedBrowseId], authenticated: true) {
-            let sectionContents = relJSON.dict("contents")?.dict("sectionListRenderer")?.array("contents")
-                ?? relJSON
-                    .dict("contents")?
-                    .dict("singleColumnBrowseResultsRenderer")?
-                    .array("tabs")
-                    .first?
-                    .dict("tabRenderer")?
-                    .dict("content")?
-                    .dict("sectionListRenderer")?
-                    .array("contents")
-                ?? []
-
-            let shelves = Self.parseShelves(sectionContents)
-            for shelf in shelves {
-                relatedTracks.append(contentsOf: shelf.tracks)
-                for card in shelf.cards {
-                    if case let .song(t) = card.target {
-                        relatedTracks.append(t)
-                    }
-                }
-            }
-        }
-
-        return (Array(parsed.prefix(limit)), Array(relatedTracks.prefix(limit)))
+        return Array(parsed.prefix(limit))
     }
 
     func setLike(videoId: String, liked: Bool) async throws {
@@ -1017,6 +945,75 @@ actor InnerTubeClient {
         guard session != nil else { throw InnerTubeError.signInRequired }
         let endpoint = disliked ? "like/dislike" : "like/removelike"
         _ = try await callWebRemix(endpoint: endpoint, body: ["target": ["videoId": videoId]], authenticated: true)
+    }
+
+    /// Saves or removes a playlist/album in the signed-in YouTube Music library (`ytm-rs/src/ytm.rs:save_collection`).
+    func saveCollection(id: String, isAlbum: Bool, save: Bool) async throws {
+        guard session != nil else { throw InnerTubeError.signInRequired }
+        var targetPlaylistId = id.hasPrefix("VL") ? String(id.dropFirst(2)) : id
+
+        if isAlbum && !targetPlaylistId.hasPrefix("OLAK") {
+            let page = try await callWebRemix(endpoint: "browse", body: ["browseId": id], authenticated: true)
+            if let found = Self.findStringValue(in: page, key: "playlistId", prefix: "OLAK") {
+                targetPlaylistId = found
+            }
+        }
+
+        let endpoint = save ? "like/like" : "like/removelike"
+        _ = try await callWebRemix(
+            endpoint: endpoint,
+            body: ["target": ["playlistId": targetPlaylistId]],
+            authenticated: true
+        )
+    }
+
+    /// Fetches Spotify-style Up Next candidates combining YouTube Music radio + artist/version search.
+    /// Explicitly preserves remixes, covers, live, and acoustic editions.
+    func fetchSpotifyStyleUpNext(seed: Track, limit: Int = 25) async -> (radio: [Track], related: [Track]) {
+        async let radioTask = (try? await fetchRadio(videoId: seed.id, limit: limit)) ?? []
+        async let relatedTask = fetchRelatedUpNextTracks(for: seed)
+        return (await radioTask, await relatedTask)
+    }
+
+    private func fetchRelatedUpNextTracks(for seed: Track) async -> [Track] {
+        let primaryArtist = seed.artists.first?.name ?? ""
+        let genres = ListeningHistoryStore.detectGenres(for: seed)
+        var collected: [Track] = []
+
+        if !primaryArtist.isEmpty && primaryArtist != "Nghệ sĩ không rõ" && primaryArtist != "Unknown Artist" {
+            // Artist tracks + remix/cover versions of the seed/artist (never filtered out)
+            if let artistSongs = try? await searchSongsOnly(query: "\(primaryArtist) \(seed.title)") {
+                collected.append(contentsOf: artistSongs)
+            }
+            if let moreArtist = try? await searchSongsOnly(query: "\(primaryArtist) remix cover") {
+                collected.append(contentsOf: moreArtist.prefix(8))
+            }
+        } else if let genre = genres.first {
+            if let genreSongs = try? await searchSongsOnly(query: genre.searchQuery) {
+                collected.append(contentsOf: genreSongs.prefix(12))
+            }
+        }
+        return collected
+    }
+
+    private static func findStringValue(in node: Any, key: String, prefix: String) -> String? {
+        if let dict = node as? [String: Any] {
+            if let val = dict[key] as? String, val.hasPrefix(prefix) {
+                return val
+            }
+            for child in dict.values {
+                if let found = findStringValue(in: child, key: key, prefix: prefix) {
+                    return found
+                }
+            }
+        } else if let arr = node as? [Any] {
+            for item in arr {
+                if let found = findStringValue(in: item, key: key, prefix: prefix) {
+                    return found
+                }
+            }
+        }
+        return nil
     }
 
     func fetchYouTubePlainLyrics(videoId: String) async throws -> String? {

@@ -25,12 +25,12 @@ final class AudioPlayerManager {
     private(set) var processedArt: ProcessedArt?
     private(set) var artRevision: Int = 0
     private(set) var currentCoverImage: UIImage?
-    private(set) var currentStreamQuality: AudioQuality = .high
-    private(set) var usedDataSaverForCurrentTrack: Bool = false
+    private(set) var activeStreamBadge: String = AudioQuality.high.badgeLabel
     var playbackError: String?
 
     /// Frame-accurate playback clock for 60/120fps Karaoke word sweeps (`karaoke.rs`).
     func livePlaybackTime() -> Double {
+        guard player.currentItem != nil else { return currentTime }
         let sec = player.currentTime().seconds
         if sec.isFinite && sec >= 0 {
             return sec
@@ -47,7 +47,6 @@ final class AudioPlayerManager {
     private var timeObserver: Any?
     private var endObserver: NSObjectProtocol?
     private var playTask: Task<Void, Never>?
-    private var radioTask: Task<Void, Never>?
     private var lyricsTask: Task<Void, Never>?
     private var artworkTask: Task<Void, Never>?
     private var sleepTimerTask: Task<Void, Never>?
@@ -55,6 +54,8 @@ final class AudioPlayerManager {
     private var didTriggerCrossfade = false
     private var lastCheckpointDate: Date = .distantPast
     private var pendingResumeOffset: Double = 0
+    private var activeSourcePlaylist: SavedPlaylistRecord?
+    private var upNextTask: Task<Void, Never>?
 
     private struct SavedPlaybackState: Codable {
         let queue: [Track]
@@ -74,7 +75,7 @@ final class AudioPlayerManager {
 
     // MARK: - Playback Controls
 
-    func play(track: Track, inQueue tracks: [Track]? = nil) {
+    func play(track: Track, inQueue tracks: [Track]? = nil, sourcePlaylist: SavedPlaylistRecord? = nil) {
         if player.currentItem == nil, currentTrack?.id == track.id, pendingResumeOffset > 0.2 {
             let resume = pendingResumeOffset
             pendingResumeOffset = 0
@@ -82,7 +83,8 @@ final class AudioPlayerManager {
             return
         }
         pendingResumeOffset = 0
-        radioTask?.cancel()
+        activeSourcePlaylist = sourcePlaylist
+        upNextTask?.cancel()
         let settings = SettingsStore.shared
         if let tracks, !tracks.isEmpty {
             let filtered = settings.hideExplicit ? tracks.filter { !$0.isExplicit || $0.id == track.id } : tracks
@@ -97,26 +99,38 @@ final class AudioPlayerManager {
             queue = [track]
             currentIndex = 0
             if settings.autoplay {
-                radioTask = Task { [weak self] in
-                    await self?.loadRadioAfter(track: track)
-                }
+                upNextTask = Task { await loadRadioAfter(track: track) }
             }
         }
         startCurrentTrack()
     }
 
-    func playQueue(_ tracks: [Track], startAt index: Int = 0, shuffle: Bool = false) {
-        radioTask?.cancel()
+    /// Plays a track selected from Search and builds a Spotify-style Up Next queue
+    /// right behind it (explicitly keeping remixes and covers).
+    func playFromSearch(track: Track) {
+        pendingResumeOffset = 0
+        activeSourcePlaylist = nil
+        upNextTask?.cancel()
+        queue = [track]
+        currentIndex = 0
+        startCurrentTrack()
+        upNextTask = Task { await loadRadioAfter(track: track) }
+    }
+
+    func playQueue(_ tracks: [Track], startAt index: Int = 0, shuffle: Bool = false, sourcePlaylist: SavedPlaylistRecord? = nil) {
         let settings = SettingsStore.shared
         let source = settings.hideExplicit ? tracks.filter { !$0.isExplicit } : tracks
         guard !source.isEmpty else { return }
+        pendingResumeOffset = 0
+        activeSourcePlaylist = sourcePlaylist
+        upNextTask?.cancel()
 
         if shuffle {
             queue = source.shuffled()
             isShuffled = true
             currentIndex = 0
             if settings.smartShuffle, let first = queue.first {
-                Task { await mixSmartShuffleRecommendations(seed: first) }
+                upNextTask = Task { await mixSmartShuffleRecommendations(seed: first) }
             }
         } else {
             queue = source
@@ -356,37 +370,35 @@ final class AudioPlayerManager {
         loadArtwork(for: track)
         loadLyrics(for: track)
         if startOffset < 0.2 {
-            ListeningHistoryStore.shared.recordPlay(track: track)
+            ListeningHistoryStore.shared.recordPlay(track: track, sourcePlaylist: activeSourcePlaylist)
         }
+
+        let settings = SettingsStore.shared
+        let effectiveQuality = settings.effectiveAudioQuality
+        let isDataSaverCellular = settings.isCellularDataSaverActive
 
         playTask = Task { [weak self] in
             guard let self else { return }
             do {
                 let item: AVPlayerItem
                 if let localURL = DownloadManager.shared.localFileURL(for: track.id) {
-                    self.usedDataSaverForCurrentTrack = false
                     item = AVPlayerItem(url: localURL)
+                    self.activeStreamBadge = "OFFLINE M4A"
                 } else {
-                    let isCellular = NetworkMonitor.shared.isOnCellular
-                    let dataSaverOn = SettingsStore.shared.dataSaverEnabled
-                    let effectiveQuality = SettingsStore.shared.effectiveAudioQuality(isOnCellular: isCellular)
-                    self.usedDataSaverForCurrentTrack = dataSaverOn && isCellular
-
                     let source = try await InnerTubeClient.shared.resolvePlayableStream(
                         videoId: track.id,
                         quality: effectiveQuality
                     )
                     if Task.isCancelled { return }
-                    self.currentStreamQuality = source.resolvedQuality
                     if let sourceDur = source.durationSeconds, sourceDur > 0 {
                         self.duration = sourceDur
                     }
+                    self.activeStreamBadge = isDataSaverCellular ? "TIẾT KIỆM 4G" : effectiveQuality.badgeLabel
                     let asset = AVURLAsset(
                         url: source.url,
                         options: ["AVURLAssetHTTPHeaderFieldsKey": ["User-Agent": source.userAgent]]
                     )
                     item = AVPlayerItem(asset: asset)
-                    item.preferredPeakBitRate = effectiveQuality.peakBitRate
                 }
 
                 if Task.isCancelled { return }
@@ -459,40 +471,35 @@ final class AudioPlayerManager {
         }
     }
 
+    /// Builds a Spotify-style Up Next queue after `track`, preserving remixes and covers.
     private func loadRadioAfter(track: Track) async {
-        guard let fetched = try? await InnerTubeClient.shared.fetchRadioAndRelated(videoId: track.id, limit: 25) else { return }
-        guard !Task.isCancelled, currentTrack?.id == track.id else { return }
+        let seedId = track.id
+        let fetched = await InnerTubeClient.shared.fetchSpotifyStyleUpNext(seed: track, limit: 25)
+        guard !Task.isCancelled, currentTrack?.id == seedId else { return }
+
         let hideExplicit = SettingsStore.shared.hideExplicit
         let existingIds = Set(queue.map(\.id))
-        let ranked = RecommendationEngine.rankSpotifyNextTracks(
+        let recentIds = Set(ListeningHistoryStore.shared.recentTracks(limit: 12).map(\.id))
+
+        let fresh = RecommendationEngine.buildSpotifyStyleQueue(
             seed: track,
-            radioCandidates: fetched.radio,
-            relatedCandidates: fetched.related,
-            historyEntries: ListeningHistoryStore.shared.entries,
-            existingIds: existingIds,
-            dislikedIds: dislikedTrackIds,
+            radioTracks: fetched.radio,
+            relatedTracks: fetched.related,
+            existingQueueIds: existingIds,
+            recentTrackIds: recentIds,
             hideExplicit: hideExplicit,
-            limit: 24
+            limit: 20
         )
-        if !ranked.isEmpty {
-            queue.append(contentsOf: ranked)
+        if !fresh.isEmpty {
+            queue.append(contentsOf: fresh)
         }
     }
 
-    /// Smart shuffle: interleave Spotify-ranked similar radio tracks (including remixes & covers) after every 3 queued tracks.
+    /// Smart shuffle: interleave one similar radio song after every 3 queued tracks (matches Aeri).
     private func mixSmartShuffleRecommendations(seed: Track) async {
-        guard let fetched = try? await InnerTubeClient.shared.fetchRadioAndRelated(videoId: seed.id, limit: 15) else { return }
+        guard let radioTracks = try? await InnerTubeClient.shared.fetchRadio(videoId: seed.id, limit: 8) else { return }
         let existingIds = Set(queue.map(\.id))
-        let candidates = RecommendationEngine.rankSpotifyNextTracks(
-            seed: seed,
-            radioCandidates: fetched.radio,
-            relatedCandidates: fetched.related,
-            historyEntries: ListeningHistoryStore.shared.entries,
-            existingIds: existingIds,
-            dislikedIds: dislikedTrackIds,
-            hideExplicit: SettingsStore.shared.hideExplicit,
-            limit: 8
-        )
+        let candidates = radioTracks.filter { !existingIds.contains($0.id) }
         guard !candidates.isEmpty else { return }
 
         var offset = currentIndex + 3

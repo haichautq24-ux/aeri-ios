@@ -8,7 +8,9 @@ actor LyricsService {
     private static let lyricsProxyURL = "https://lyrics.aerimusic.app/v2/lyrics"
     private static let unisonURL = "https://unison.betterlyrics.org/lyrics"
     private static let lrclibSearchURL = "https://lrclib.net/api/search"
-    private static let userAgent = "Aeri-iOS/1.0 (https://github.com/grapedjuice/ytm-rs)"
+    // Exact User-Agent expected by `lyrics.aerimusic.app` (matches `ytm-rs/src/lyrics.rs:965`)
+    private static let proxyUserAgent = "ytm-rs/0.5.0 (+https://github.com/grapedjuice/ytm-rs)"
+    private static let lrclibUserAgent = "Aeri/0.5.0 (https://github.com/grapedjuice/ytm-rs)"
 
     private let http: URLSession
     private var cache: [String: LyricsResult] = [:]
@@ -31,8 +33,8 @@ actor LyricsService {
         let cleanTitle = Self.cleanedTitle(track.title)
         let primaryArtist = track.artists.first?.name ?? track.artistLine
 
-        async let proxyResult = fetchFromBetterLyricsProxy(track: track, title: cleanTitle, artist: primaryArtist)
-        async let unisonResult = fetchFromUnison(track: track, title: cleanTitle, artist: primaryArtist)
+        async let proxyResult = fetchFromBetterLyricsProxy(track: track, title: track.title, artist: primaryArtist)
+        async let unisonResult = fetchFromUnison(track: track, title: track.title, artist: primaryArtist)
         async let lrclibResult = fetchFromLRCLib(track: track, title: cleanTitle, artist: primaryArtist)
         async let ytPlain = try? InnerTubeClient.shared.fetchYouTubePlainLyrics(videoId: track.id)
 
@@ -63,26 +65,31 @@ actor LyricsService {
         }
     }
 
-    // MARK: - Better Lyrics Proxy (SSE)
+    // MARK: - Better Lyrics Proxy (SSE — mirrors `ytm-rs/src/lyrics.rs:from_stream`)
 
     private func fetchFromBetterLyricsProxy(track: Track, title: String, artist: String) async -> LyricsResult? {
         guard let url = URL(string: Self.lyricsProxyURL) else { return nil }
         var formItems: [(String, String)] = [
-            ("song", title),
-            ("artist", artist),
             ("videoId", track.id)
         ]
-        if let album = track.albumTitle, !album.isEmpty {
-            formItems.append(("album", album))
+        if !title.isEmpty {
+            formItems.append(("song", title))
+        }
+        if !artist.isEmpty && artist != "Nghệ sĩ không rõ" && artist != "Unknown Artist" {
+            formItems.append(("artist", artist))
         }
         if let dur = track.durationSeconds, dur > 0 {
             formItems.append(("duration", "\(dur)"))
         }
+        if let album = track.albumTitle, !album.isEmpty {
+            formItems.append(("album", album))
+        }
+        formItems.append(("alwaysFetchMetadata", "false"))
 
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
         req.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
-        req.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
+        req.setValue(Self.proxyUserAgent, forHTTPHeaderField: "User-Agent")
         req.httpBody = Self.formEncode(formItems).data(using: .utf8)
 
         guard let (data, resp) = try? await http.data(for: req),
@@ -91,40 +98,100 @@ actor LyricsService {
             return nil
         }
 
+        return Self.parseBetterLyricsSSE(body, fallbackDurationMs: (track.durationSeconds ?? 0) * 1000)
+    }
+
+    static func parseBetterLyricsSSE(_ body: String, fallbackDurationMs: Int = 0) -> LyricsResult? {
+        let normalized = body.replacingOccurrences(of: "\r\n", with: "\n")
+        let blocks = normalized.components(separatedBy: "\n\n")
         var best: LyricsResult?
-        for rawLine in body.components(separatedBy: .newlines) {
-            let trimmed = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard trimmed.hasPrefix("data:") else { continue }
-            let jsonPart = trimmed.dropFirst(5).trimmingCharacters(in: .whitespacesAndNewlines)
-            guard let jsonData = jsonPart.data(using: .utf8),
+
+        for block in blocks {
+            var eventName = ""
+            var dataStr = ""
+            for rawLine in block.components(separatedBy: "\n") {
+                if rawLine.hasPrefix("event:") {
+                    eventName = rawLine.dropFirst(6).trimmingCharacters(in: .whitespaces)
+                } else if rawLine.hasPrefix("data:") {
+                    dataStr += rawLine.dropFirst(5).trimmingCharacters(in: .whitespaces)
+                }
+            }
+            guard !dataStr.isEmpty, dataStr != "[DONE]", eventName != "metadata", eventName != "error",
+                  let jsonData = dataStr.data(using: .utf8),
                   let obj = try? JSONSerialization.jsonObject(with: jsonData) as? [String: Any] else {
                 continue
             }
-            if let parsed = Self.parseProxyEvent(obj) {
-                if best == nil || Self.rank(parsed.syncKind) > Self.rank(best!.syncKind) {
-                    best = parsed
+
+            for candidate in parseProxyEventCandidates(obj, fallbackDurationMs: fallbackDurationMs) {
+                if best == nil || rank(candidate.syncKind) > rank(best!.syncKind) {
+                    best = candidate
                 }
             }
         }
         return best
     }
 
-    private static func parseProxyEvent(_ obj: [String: Any]) -> LyricsResult? {
-        let provider = (obj["provider"] as? String) ?? "Better Lyrics"
-        if let ttml = obj["ttml"] as? String ?? (obj["lyrics"] as? String),
-           ttml.contains("<tt") || ttml.contains("<p ") {
-            return parseTTML(ttml, providerName: provider)
-        }
-        if let lrc = obj["lrc"] as? String ?? (obj["syncedLyrics"] as? String) ?? (obj["lyrics"] as? String) {
-            if let synced = parseLRC(lrc, providerName: provider) {
-                return synced
+    private static func parseProxyEventCandidates(_ obj: [String: Any], fallbackDurationMs: Int) -> [LyricsResult] {
+        let providerRaw = (obj["provider"] as? String) ?? ""
+        let results = (obj["results"] as? [String: Any]) ?? obj
+        var out: [LyricsResult] = []
+
+        switch providerRaw {
+        case "golyrics":
+            if let raw = results["lyrics"] as? String, !raw.isEmpty {
+                let ttml = extractJSONStringField(from: raw, key: "ttml") ?? raw
+                if let parsed = parseTTML(ttml, providerName: "Better Lyrics", fallbackDurationMs: fallbackDurationMs) {
+                    out.append(parsed)
+                }
             }
-            return parsePlain(lrc, providerName: provider)
+        case "binimum":
+            if let raw = results["lyrics"] as? String, !raw.isEmpty,
+               let parsed = parseTTML(raw, providerName: "BiniLyrics", fallbackDurationMs: fallbackDurationMs) {
+                out.append(parsed)
+            }
+        case "lrclib":
+            if let synced = results["synced"] as? String, !synced.isEmpty,
+               let parsed = parseLRC(synced, providerName: "LRCLib") {
+                out.append(parsed)
+            }
+            if let plain = results["plain"] as? String, !plain.isEmpty,
+               let parsed = parsePlain(plain, providerName: "LRCLib") {
+                out.append(parsed)
+            }
+        case "kugou":
+            if let raw = results["lyrics"] as? String,
+               let lrc = extractJSONStringField(from: raw, key: "lyrics"),
+               let parsed = parseLRC(lrc, providerName: "KuGou") {
+                out.append(parsed)
+            }
+        default:
+            let label = providerRaw.isEmpty ? "Better Lyrics" : providerRaw
+            if let ttml = (results["ttml"] as? String) ?? (results["lyrics"] as? String),
+               ttml.contains("<tt") || ttml.contains("<p ") {
+                if let parsed = parseTTML(ttml, providerName: label, fallbackDurationMs: fallbackDurationMs) {
+                    out.append(parsed)
+                }
+            } else if let lrc = (results["synced"] as? String) ?? (results["lrc"] as? String) ?? (results["syncedLyrics"] as? String) ?? (results["lyrics"] as? String) {
+                if let synced = parseLRC(lrc, providerName: label) {
+                    out.append(synced)
+                } else if let plain = parsePlain(lrc, providerName: label) {
+                    out.append(plain)
+                }
+            }
         }
-        return nil
+        return out
     }
 
-    // MARK: - Unison
+    private static func extractJSONStringField(from raw: String, key: String) -> String? {
+        guard let data = raw.data(using: .utf8),
+              let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let value = dict[key] as? String, !value.isEmpty else {
+            return nil
+        }
+        return value
+    }
+
+    // MARK: - Unison (`ytm-rs/src/lyrics.rs:from_unison`)
 
     private func fetchFromUnison(track: Track, title: String, artist: String) async -> LyricsResult? {
         var comps = URLComponents(string: Self.unisonURL)
@@ -141,7 +208,7 @@ actor LyricsService {
         guard let url = comps?.url else { return nil }
 
         var req = URLRequest(url: url)
-        req.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
+        req.setValue(Self.lrclibUserAgent, forHTTPHeaderField: "User-Agent")
         guard let (data, resp) = try? await http.data(for: req),
               let status = (resp as? HTTPURLResponse)?.statusCode, (200..<300).contains(status),
               let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -149,53 +216,92 @@ actor LyricsService {
             return nil
         }
 
-        if let ttml = payload["ttml"] as? String, let res = Self.parseTTML(ttml, providerName: "Unison") {
+        return Self.parseUnisonData(payload, fallbackDurationMs: (track.durationSeconds ?? 0) * 1000)
+    }
+
+    static func parseUnisonData(_ payload: [String: Any], fallbackDurationMs: Int = 0) -> LyricsResult? {
+        if let format = payload["format"] as? String,
+           let lyricsText = payload["lyrics"] as? String, !lyricsText.isEmpty {
+            switch format.lowercased() {
+            case "ttml":
+                return parseTTML(lyricsText, providerName: "Unison", fallbackDurationMs: fallbackDurationMs)
+            case "lrc", "elrc":
+                return parseLRC(lyricsText, providerName: "Unison")
+            case "plain":
+                return parsePlain(lyricsText, providerName: "Unison")
+            default:
+                break
+            }
+        }
+        if let ttml = payload["ttml"] as? String, let res = parseTTML(ttml, providerName: "Unison", fallbackDurationMs: fallbackDurationMs) {
             return res
         }
-        if let lrc = payload["lrc"] as? String, let res = Self.parseLRC(lrc, providerName: "Unison") {
+        if let lrc = payload["lrc"] as? String, let res = parseLRC(lrc, providerName: "Unison") {
             return res
         }
-        if let plain = payload["plain"] as? String, let res = Self.parsePlain(plain, providerName: "Unison") {
+        if let plain = payload["plain"] as? String, let res = parsePlain(plain, providerName: "Unison") {
             return res
         }
         return nil
     }
 
-    // MARK: - LRCLib
+    // MARK: - LRCLib (with Vietnamese punctuation-normalized + free-text fallback)
 
     private func fetchFromLRCLib(track: Track, title: String, artist: String) async -> LyricsResult? {
         guard !title.isEmpty else { return nil }
-        var comps = URLComponents(string: Self.lrclibSearchURL)
-        var items = [URLQueryItem(name: "track_name", value: title)]
-        if !artist.isEmpty && artist != "Unknown Artist" {
-            items.append(URLQueryItem(name: "artist_name", value: artist))
+        let validArtist = (!artist.isEmpty && artist != "Nghệ sĩ không rõ" && artist != "Unknown Artist") ? artist : ""
+
+        // Attempt 1: exact track_name + artist_name
+        let primaryHits = await queryLRCLib(items: [
+            URLQueryItem(name: "track_name", value: title)
+        ] + (validArtist.isEmpty ? [] : [URLQueryItem(name: "artist_name", value: validArtist)]))
+
+        if let best = Self.pickBestLRCLibHit(from: primaryHits, targetDuration: Double(track.durationSeconds ?? 0)),
+           best.syncKind != .unsynced {
+            return best
         }
+
+        // Attempt 2: punctuation-stripped title + free-text `q=` fallback (fixes e.g. "Ai Là Người Thương Em?")
+        let strippedTitle = Self.stripSearchPunctuation(title)
+        let qValue = validArtist.isEmpty ? strippedTitle : "\(strippedTitle) \(validArtist)"
+        let fallbackHits = await queryLRCLib(items: [URLQueryItem(name: "q", value: qValue)])
+
+        let combinedHits = primaryHits + fallbackHits
+        return Self.pickBestLRCLibHit(from: combinedHits, targetDuration: Double(track.durationSeconds ?? 0))
+    }
+
+    private func queryLRCLib(items: [URLQueryItem]) async -> [[String: Any]] {
+        var comps = URLComponents(string: Self.lrclibSearchURL)
         comps?.queryItems = items
-        guard let url = comps?.url else { return nil }
+        guard let url = comps?.url else { return [] }
 
         var req = URLRequest(url: url)
-        req.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
+        req.setValue(Self.lrclibUserAgent, forHTTPHeaderField: "User-Agent")
         guard let (data, resp) = try? await http.data(for: req),
               let status = (resp as? HTTPURLResponse)?.statusCode, (200..<300).contains(status),
-              let hits = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]],
-              !hits.isEmpty else {
-            return nil
+              let hits = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
+            return []
         }
+        return hits
+    }
 
-        let targetDur = Double(track.durationSeconds ?? 0)
-        let matching = hits.filter { hit in
-            guard targetDur > 0, let dur = hit["duration"] as? Double else { return true }
-            return abs(dur - targetDur) <= 5.0
+    private static func pickBestLRCLibHit(from hits: [[String: Any]], targetDuration: Double) -> LyricsResult? {
+        guard !hits.isEmpty else { return nil }
+        let usableHits = hits.filter { ($0["instrumental"] as? Bool) != true }
+        let base = usableHits.isEmpty ? hits : usableHits
+
+        let matching = base.filter { hit in
+            guard targetDuration > 0, let dur = hit["duration"] as? Double else { return true }
+            return abs(dur - targetDuration) <= 8.0
         }
-        let pool = matching.isEmpty ? hits : matching
+        let pool = matching.isEmpty ? base : matching
 
-        // Prefer synced over plain, closest duration first
         let sorted = pool.sorted { a, b in
-            let aSynced = (a["syncedLyrics"] as? String)?.isEmpty == false
-            let bSynced = (b["syncedLyrics"] as? String)?.isEmpty == false
+            let aSynced = (a["syncedLyrics"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+            let bSynced = (b["syncedLyrics"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
             if aSynced != bSynced { return aSynced }
-            let aDiff = abs(((a["duration"] as? Double) ?? targetDur) - targetDur)
-            let bDiff = abs(((b["duration"] as? Double) ?? targetDur) - targetDur)
+            let aDiff = abs(((a["duration"] as? Double) ?? targetDuration) - targetDuration)
+            let bDiff = abs(((b["duration"] as? Double) ?? targetDuration) - targetDuration)
             return aDiff < bDiff
         }
 
@@ -212,18 +318,41 @@ actor LyricsService {
         return nil
     }
 
+    private static func stripSearchPunctuation(_ text: String) -> String {
+        let disallowed = CharacterSet(charactersIn: "?¿!¡\"'“”‘’()[]{}.,;:")
+        let cleaned = text.unicodeScalars.map { disallowed.contains($0) ? " " : String($0) }.joined()
+        return cleaned.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    }
+
     // MARK: - Parsers (TTML, LRC, Plain)
 
-    static func parseTTML(_ xml: String, providerName: String) -> LyricsResult? {
+    static func parseTTML(_ xml: String, providerName: String, fallbackDurationMs: Int = 0) -> LyricsResult? {
         guard let data = xml.data(using: .utf8) else { return nil }
         let delegate = TTMLParserDelegate()
         let parser = XMLParser(data: data)
         parser.delegate = delegate
         parser.parse()
 
-        let lines = delegate.lines.filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        var lines = delegate.lines.filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
         guard !lines.isEmpty else { return nil }
-        let hasWordSync = lines.contains { line in line.words.contains { $0.durationMs > 0 } }
+
+        // Repair missing or zero `end` timestamps (`ytm-rs/src/lyrics.rs:1594`) and synthesize word spans for line-only TTML
+        for i in lines.indices {
+            let line = lines[i]
+            let fixedDur: Int
+            if line.durationMs <= 0 {
+                let nextStart = (i + 1 < lines.count) ? lines[i + 1].startMs : max(fallbackDurationMs, line.startMs + 4500)
+                fixedDur = max(500, nextStart - line.startMs)
+            } else {
+                fixedDur = line.durationMs
+            }
+            let words = line.words.isEmpty && (line.startMs > 0 || fixedDur > 0)
+                ? synthesizeWordTimings(for: LyricLine(startMs: line.startMs, durationMs: fixedDur, text: line.text))
+                : line.words
+            lines[i] = LyricLine(id: line.id, startMs: line.startMs, durationMs: fixedDur, text: line.text, words: words)
+        }
+
+        let hasWordSync = delegate.lines.contains { line in line.words.contains { $0.durationMs > 0 } }
         let hasLineSync = lines.contains { $0.startMs > 0 }
         let sync: LyricsSyncKind = hasWordSync ? .word : (hasLineSync ? .line : .unsynced)
         let enriched = sync == .unsynced ? lines : insertInstrumentalBreaks(into: lines)
@@ -461,7 +590,7 @@ private final class TTMLParserDelegate: NSObject, XMLParserDelegate {
         } else if name == "p" && inParagraph {
             let normalized = pText.split(whereSeparator: \.isWhitespace).joined(separator: " ")
             if !normalized.isEmpty {
-                let dur = max(500, pEndMs - pStartMs)
+                let dur = pEndMs > pStartMs ? (pEndMs - pStartMs) : 0
                 lines.append(LyricLine(startMs: pStartMs, durationMs: dur, text: normalized, words: pWords))
             }
             inParagraph = false

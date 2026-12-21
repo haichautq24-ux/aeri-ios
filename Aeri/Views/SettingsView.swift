@@ -8,7 +8,6 @@ struct SettingsView: View {
     @Environment(SettingsStore.self) private var settings
     @Environment(ListeningHistoryStore.self) private var history
     @Environment(RecommendationEngine.self) private var recommendations
-    @Environment(NetworkMonitor.self) private var networkMonitor
     @Environment(\.dismiss) private var dismiss
 
     @State private var searchText = ""
@@ -78,54 +77,49 @@ struct SettingsView: View {
                 }
 
                 // MARK: - Âm thanh & Bộ chỉnh âm
-                if matches("âm thanh bộ chỉnh âm equalizer tốc độ hẹn giờ ngủ chuẩn hóa eq chất lượng thấp trung bình cao tiết kiệm dữ liệu di động 4g 5g") {
+                if matches("âm thanh chất lượng thấp trung bình cao tiết kiệm dữ liệu 4g 5g di động bộ chỉnh âm equalizer tốc độ hẹn giờ ngủ chuẩn hóa eq") {
                     Section("Âm thanh & Bộ chỉnh âm") {
                         VStack(alignment: .leading, spacing: 10) {
                             HStack {
-                                Text("Chất lượng âm thanh")
-                                    .font(.body.weight(.medium))
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("Chất lượng âm thanh")
+                                        .font(.body.weight(.medium))
+                                    Text(settings.isCellularDataSaverActive
+                                         ? "Đang bật Tiết kiệm dữ liệu (4G/5G) • Tự động hạ về mức Thấp"
+                                         : "\(settings.audioQuality.detailDescription) • Áp dụng cho bài tiếp theo")
+                                        .font(.caption)
+                                        .foregroundStyle(settings.isCellularDataSaverActive ? settings.accentColor : .secondary)
+                                }
                                 Spacer()
-                                let effective = settings.effectiveAudioQuality(isOnCellular: networkMonitor.isOnCellular)
-                                Text(effective.rawValue)
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(settings.accentColor)
                             }
 
-                            Picker("Chất lượng âm thanh", selection: $settings.audioQuality) {
+                            HStack(spacing: 8) {
                                 ForEach(AudioQuality.allCases) { tier in
-                                    Text(tier.rawValue).tag(tier)
+                                    let selected = settings.audioQuality == tier
+                                    Button {
+                                        settings.audioQuality = tier
+                                    } label: {
+                                        Text(tier.rawValue)
+                                            .font(.subheadline.weight(.semibold))
+                                            .foregroundStyle(selected ? .black : .white.opacity(0.86))
+                                            .frame(maxWidth: .infinity)
+                                            .padding(.vertical, 9)
+                                            .background(
+                                                selected ? Color.white : Color.white.opacity(0.12),
+                                                in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                            )
+                                    }
+                                    .buttonStyle(.plain)
                                 }
                             }
-                            .pickerStyle(.segmented)
-
-                            Text("Áp dụng cho bài hát tiếp theo • \(settings.audioQuality.subtitle)")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
                         }
                         .padding(.vertical, 4)
 
                         settingToggle(
                             title: "Chế độ tiết kiệm dữ liệu",
-                            subtitle: "Khi bật, tự động chuyển chất lượng âm thanh về mức Thấp khi dùng dữ liệu di động (4G/5G).",
+                            subtitle: "Khi dùng dữ liệu di động (4G/5G), tự động chuyển chất lượng âm thanh về mức Thấp cho bài tiếp theo.",
                             isOn: $settings.dataSaverEnabled
                         )
-
-                        HStack(spacing: 8) {
-                            let effective = settings.effectiveAudioQuality(isOnCellular: networkMonitor.isOnCellular)
-                            Image(systemName: networkMonitor.isOnCellular ? "antenna.radiowaves.left.and.right" : "wifi")
-                                .font(.subheadline)
-                                .foregroundStyle(settings.accentColor)
-                            Text(networkMonitor.isOnCellular ? "Đang dùng dữ liệu di động (4G/5G)" : "Đang kết nối Wi-Fi")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                            Spacer()
-                            Text("Bài tới: \(effective.rawValue)")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(.white.opacity(0.9))
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 3)
-                                .background(.white.opacity(0.12), in: Capsule())
-                        }
 
                         settingToggle(
                             title: "Chuẩn hóa âm lượng",
@@ -222,11 +216,11 @@ struct SettingsView: View {
                 }
 
                 // MARK: - Giao diện & Chủ đề
-                if matches("giao diện chủ đề màu nền loang chế độ xung quanh ambient youtube theme accent hoạt ảnh tốc độ") {
+                if matches("giao diện chủ đề màu nền loang chế độ xung quanh ambient mode youtube theme accent hoạt ảnh tốc độ") {
                     Section("Giao diện & Chủ đề") {
                         settingToggle(
-                            title: "Chế độ xung quanh (YouTube)",
-                            subtitle: "Tỏa quầng sáng màu từ viền ảnh bìa khi xem chi tiết bài hát đang phát.",
+                            title: "Chế độ xung quanh (Ambient Mode)",
+                            subtitle: "Tỏa ánh sáng màu mềm mại từ ảnh bìa bài hát khi xem chi tiết (như YouTube).",
                             isOn: $settings.ambientModeEnabled
                         )
 

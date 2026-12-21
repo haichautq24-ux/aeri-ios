@@ -28,6 +28,30 @@ final class SettingsStore {
     var eqPreset: EQPreset { didSet { defaults.set(eqPreset.rawValue, forKey: "set.eqPreset") } }
     var eqBands: [Double] { didSet { defaults.set(eqBands, forKey: "set.eqBands") } }
 
+    /// Effective audio quality applied to the next track: forces `.low` on cellular when Data Saver is enabled.
+    var effectiveAudioQuality: AudioQuality {
+        Self.resolvedAudioQuality(
+            preferred: audioQuality,
+            dataSaverEnabled: dataSaverEnabled,
+            isCellular: NetworkMonitor.shared.isCellular
+        )
+    }
+
+    var isCellularDataSaverActive: Bool {
+        dataSaverEnabled && NetworkMonitor.shared.isCellular
+    }
+
+    nonisolated static func resolvedAudioQuality(
+        preferred: AudioQuality,
+        dataSaverEnabled: Bool,
+        isCellular: Bool
+    ) -> AudioQuality {
+        if dataSaverEnabled && isCellular {
+            return .low
+        }
+        return preferred
+    }
+
     // MARK: - Lời bài hát (Lyrics)
     var blurInactiveLyrics: Bool { didSet { defaults.set(blurInactiveLyrics, forKey: "set.blurInactiveLyrics") } }
     var lyricsWordGlow: Bool { didSet { defaults.set(lyricsWordGlow, forKey: "set.lyricsWordGlow") } }
@@ -106,25 +130,5 @@ final class SettingsStore {
     func applyEQPreset(_ preset: EQPreset) {
         eqPreset = preset
         eqBands = preset.gains
-    }
-
-    /// Resolves effective streaming quality: automatically drops to `.low` on cellular when Data Saver is enabled.
-    nonisolated static func resolveEffectiveQuality(
-        preferred: AudioQuality,
-        dataSaverEnabled: Bool,
-        isOnCellular: Bool
-    ) -> AudioQuality {
-        if dataSaverEnabled && isOnCellular {
-            return .low
-        }
-        return preferred
-    }
-
-    func effectiveAudioQuality(isOnCellular: Bool) -> AudioQuality {
-        Self.resolveEffectiveQuality(
-            preferred: audioQuality,
-            dataSaverEnabled: dataSaverEnabled,
-            isOnCellular: isOnCellular
-        )
     }
 }

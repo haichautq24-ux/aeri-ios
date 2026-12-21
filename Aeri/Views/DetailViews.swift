@@ -4,6 +4,7 @@ struct CollectionDetailView: View {
     @Environment(AudioPlayerManager.self) private var player
     @Environment(DownloadManager.self) private var downloads
     @Environment(SettingsStore.self) private var settings
+    @Environment(SavedPlaylistsStore.self) private var savedPlaylists
 
     let id: String
     let isAlbum: Bool
@@ -11,6 +12,18 @@ struct CollectionDetailView: View {
     @State private var detail: CollectionDetail?
     @State private var isLoading = true
     @State private var errorMessage: String?
+
+    private func makeRecord(from detail: CollectionDetail) -> SavedPlaylistRecord {
+        SavedPlaylistRecord(
+            id: detail.id,
+            title: detail.title,
+            subtitle: detail.subtitle,
+            thumbnailURL: detail.highResArtworkURL ?? detail.thumbnailURL,
+            isAlbum: detail.isAlbum,
+            isAutoMix: false,
+            tracks: detail.tracks
+        )
+    }
 
     var body: some View {
         ScrollView {
@@ -45,28 +58,51 @@ struct CollectionDetailView: View {
                         }
 
                         if !detail.tracks.isEmpty {
-                            HStack(spacing: 12) {
-                                Button {
-                                    player.playQueue(detail.tracks, startAt: 0, shuffle: false)
-                                } label: {
-                                    Label("Phát", systemImage: "play.fill")
-                                        .font(.headline)
-                                        .foregroundStyle(.black)
-                                        .frame(maxWidth: .infinity)
-                                        .padding(.vertical, 13)
-                                        .background(.white, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            let record = makeRecord(from: detail)
+                            let isSaved = savedPlaylists.isSaved(id: detail.id)
+
+                            VStack(spacing: 10) {
+                                HStack(spacing: 12) {
+                                    Button {
+                                        player.playQueue(detail.tracks, startAt: 0, shuffle: false, sourcePlaylist: record)
+                                    } label: {
+                                        Label("Phát", systemImage: "play.fill")
+                                            .font(.headline)
+                                            .foregroundStyle(.black)
+                                            .frame(maxWidth: .infinity)
+                                            .padding(.vertical, 13)
+                                            .background(.white, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                    }
+                                    .buttonStyle(.plain)
+
+                                    Button {
+                                        player.playQueue(detail.tracks, startAt: 0, shuffle: true, sourcePlaylist: record)
+                                    } label: {
+                                        Label("Trộn bài", systemImage: "shuffle")
+                                            .font(.headline)
+                                            .foregroundStyle(.white)
+                                            .frame(maxWidth: .infinity)
+                                            .padding(.vertical, 13)
+                                            .background(.white.opacity(0.16), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                    }
+                                    .buttonStyle(.plain)
                                 }
-                                .buttonStyle(.plain)
 
                                 Button {
-                                    player.playQueue(detail.tracks, startAt: 0, shuffle: true)
+                                    Task { await savedPlaylists.toggleSave(record) }
                                 } label: {
-                                    Label("Trộn bài", systemImage: "shuffle")
-                                        .font(.headline)
-                                        .foregroundStyle(.white)
-                                        .frame(maxWidth: .infinity)
-                                        .padding(.vertical, 13)
-                                        .background(.white.opacity(0.16), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                    Label(
+                                        isSaved ? "Đã lưu vào thư viện" : "Lưu vào thư viện",
+                                        systemImage: isSaved ? "checkmark.circle.fill" : "plus.circle.fill"
+                                    )
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(isSaved ? settings.accentColor : .white)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 11)
+                                    .background(
+                                        isSaved ? settings.accentColor.opacity(0.18) : Color.white.opacity(0.12),
+                                        in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    )
                                 }
                                 .buttonStyle(.plain)
                             }
@@ -89,7 +125,7 @@ struct CollectionDetailView: View {
                         Divider().background(.white.opacity(0.12)).padding(.leading, isAlbum ? 36 : 60)
                         ForEach(Array(detail.tracks.enumerated()), id: \.element.id) { index, track in
                             TrackRowView(track: track, trackNumber: isAlbum ? index + 1 : nil) {
-                                player.playQueue(detail.tracks, startAt: index)
+                                player.playQueue(detail.tracks, startAt: index, sourcePlaylist: makeRecord(from: detail))
                             }
                             Divider().background(.white.opacity(0.12)).padding(.leading, isAlbum ? 36 : 60)
                         }
@@ -113,7 +149,15 @@ struct CollectionDetailView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             if let detail, !detail.tracks.isEmpty {
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    let isSaved = savedPlaylists.isSaved(id: detail.id)
+                    Button {
+                        Task { await savedPlaylists.toggleSave(makeRecord(from: detail)) }
+                    } label: {
+                        Image(systemName: isSaved ? "bookmark.fill" : "bookmark")
+                            .foregroundStyle(isSaved ? settings.accentColor : .white)
+                    }
+
                     Button {
                         Task {
                             for track in detail.tracks {
@@ -374,11 +418,32 @@ struct AutoPlaylistDetailView: View {
     @Environment(AudioPlayerManager.self) private var player
     @Environment(DownloadManager.self) private var downloads
     @Environment(RecommendationEngine.self) private var recommendations
+    @Environment(SettingsStore.self) private var settings
+    @Environment(SavedPlaylistsStore.self) private var savedPlaylists
+    @Environment(ListeningHistoryStore.self) private var history
 
     let playlistId: String
 
     private var playlist: AutoPlaylist? {
-        recommendations.playlist(id: playlistId)
+        if let active = recommendations.playlist(id: playlistId) {
+            return active
+        }
+        if let saved = savedPlaylists.playlist(id: playlistId) {
+            return saved.toAutoPlaylist()
+        }
+        return history.recentPlaylist(id: playlistId)?.toAutoPlaylist()
+    }
+
+    private func makeRecord(from playlist: AutoPlaylist) -> SavedPlaylistRecord {
+        SavedPlaylistRecord(
+            id: playlist.id,
+            title: playlist.title,
+            subtitle: playlist.subtitle,
+            thumbnailURL: playlist.coverURLs.first,
+            isAlbum: false,
+            isAutoMix: true,
+            tracks: playlist.tracks
+        )
     }
 
     var body: some View {
@@ -419,28 +484,51 @@ struct AutoPlaylistDetailView: View {
                         }
                         .padding(.horizontal)
 
-                        HStack(spacing: 12) {
-                            Button {
-                                player.playQueue(playlist.tracks, startAt: 0, shuffle: false)
-                            } label: {
-                                Label("Phát", systemImage: "play.fill")
-                                    .font(.headline)
-                                    .foregroundStyle(.black)
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 13)
-                                    .background(.white, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        let record = makeRecord(from: playlist)
+                        let isSaved = savedPlaylists.isSaved(id: playlist.id)
+
+                        VStack(spacing: 10) {
+                            HStack(spacing: 12) {
+                                Button {
+                                    player.playQueue(playlist.tracks, startAt: 0, shuffle: false, sourcePlaylist: record)
+                                } label: {
+                                    Label("Phát", systemImage: "play.fill")
+                                        .font(.headline)
+                                        .foregroundStyle(.black)
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 13)
+                                        .background(.white, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                }
+                                .buttonStyle(.plain)
+
+                                Button {
+                                    player.playQueue(playlist.tracks, startAt: 0, shuffle: true, sourcePlaylist: record)
+                                } label: {
+                                    Label("Trộn bài", systemImage: "shuffle")
+                                        .font(.headline)
+                                        .foregroundStyle(.white)
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 13)
+                                        .background(.white.opacity(0.16), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                }
+                                .buttonStyle(.plain)
                             }
-                            .buttonStyle(.plain)
 
                             Button {
-                                player.playQueue(playlist.tracks, startAt: 0, shuffle: true)
+                                Task { await savedPlaylists.toggleSave(record) }
                             } label: {
-                                Label("Trộn bài", systemImage: "shuffle")
-                                    .font(.headline)
-                                    .foregroundStyle(.white)
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 13)
-                                    .background(.white.opacity(0.16), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                Label(
+                                    isSaved ? "Đã lưu vào thư viện" : "Lưu vào thư viện",
+                                    systemImage: isSaved ? "checkmark.circle.fill" : "plus.circle.fill"
+                                )
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(isSaved ? settings.accentColor : .white)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 11)
+                                .background(
+                                    isSaved ? settings.accentColor.opacity(0.18) : Color.white.opacity(0.12),
+                                    in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                )
                             }
                             .buttonStyle(.plain)
                         }
@@ -453,7 +541,7 @@ struct AutoPlaylistDetailView: View {
                         Divider().background(.white.opacity(0.12)).padding(.leading, 60)
                         ForEach(Array(playlist.tracks.enumerated()), id: \.element.id) { idx, track in
                             TrackRowView(track: track) {
-                                player.playQueue(playlist.tracks, startAt: idx)
+                                player.playQueue(playlist.tracks, startAt: idx, sourcePlaylist: makeRecord(from: playlist))
                             }
                             Divider().background(.white.opacity(0.12)).padding(.leading, 60)
                         }
@@ -476,7 +564,15 @@ struct AutoPlaylistDetailView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             if let playlist, !playlist.tracks.isEmpty {
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    let isSaved = savedPlaylists.isSaved(id: playlist.id)
+                    Button {
+                        Task { await savedPlaylists.toggleSave(makeRecord(from: playlist)) }
+                    } label: {
+                        Image(systemName: isSaved ? "bookmark.fill" : "bookmark")
+                            .foregroundStyle(isSaved ? settings.accentColor : .white)
+                    }
+
                     Button {
                         Task {
                             for track in playlist.tracks {

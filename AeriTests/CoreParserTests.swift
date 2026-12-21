@@ -177,49 +177,101 @@ final class CoreParserTests: XCTestCase {
         XCTAssertEqual(list.map(\.id), ["s3", "s1"])
     }
 
-    func testDataSaverForcesLowQualityOnCellular() {
+    func testAudioQualityAndCellularDataSaver() {
         XCTAssertEqual(
-            SettingsStore.resolveEffectiveQuality(preferred: .high, dataSaverEnabled: false, isOnCellular: true),
+            SettingsStore.resolvedAudioQuality(preferred: .high, dataSaverEnabled: false, isCellular: true),
             .high
         )
         XCTAssertEqual(
-            SettingsStore.resolveEffectiveQuality(preferred: .high, dataSaverEnabled: true, isOnCellular: false),
+            SettingsStore.resolvedAudioQuality(preferred: .high, dataSaverEnabled: true, isCellular: false),
             .high
         )
         XCTAssertEqual(
-            SettingsStore.resolveEffectiveQuality(preferred: .high, dataSaverEnabled: true, isOnCellular: true),
+            SettingsStore.resolvedAudioQuality(preferred: .medium, dataSaverEnabled: true, isCellular: true),
             .low
         )
         XCTAssertEqual(
-            SettingsStore.resolveEffectiveQuality(preferred: .medium, dataSaverEnabled: true, isOnCellular: true),
+            SettingsStore.resolvedAudioQuality(preferred: .low, dataSaverEnabled: false, isCellular: false),
             .low
         )
     }
 
-    func testSpotifyNextTrackRankerKeepsRemixesCoversAndSpacesArtists() {
-        let seed = Track(
-            id: "seed",
-            title: "Ai Là Người Thương Em?",
-            artists: [ArtistLink(name: "Quân A.P", browseId: nil)]
-        )
-        let sameArtist1 = Track(id: "q1", title: "Bông Hoa Đẹp Nhất", artists: [ArtistLink(name: "Quân A.P", browseId: nil)])
-        let sameArtist2 = Track(id: "q2", title: "Lời Xin Lỗi Vụng Về", artists: [ArtistLink(name: "Quân A.P", browseId: nil)])
-        let remixTrack = Track(id: "rmx1", title: "Ai Là Người Thương Em (Remix)", artists: [ArtistLink(name: "DJ Vinahouse", browseId: nil)])
-        let coverTrack = Track(id: "cov1", title: "Bông Hoa Đẹp Nhất (Acoustic Cover)", artists: [ArtistLink(name: "Hương Ly", browseId: nil)])
-        let otherBallad = Track(id: "b1", title: "Hơn Cả Yêu", artists: [ArtistLink(name: "Đức Phúc", browseId: nil)])
+    func testSpotifyStyleUpNextKeepsRemixesAndCovers() {
+        let seed = Track(id: "orig1", title: "Ai Là Người Thương Em?", artists: [ArtistLink(name: "Quân A.P", browseId: nil)])
+        let radio = [
+            Track(id: "r1", title: "Bông Hoa Đẹp Nhất", artists: [ArtistLink(name: "Quân A.P", browseId: nil)]),
+            Track(id: "r2", title: "Anh Sai Đường", artists: [ArtistLink(name: "Quân A.P", browseId: nil)]),
+            Track(id: "r3", title: "Một Đời", artists: [ArtistLink(name: "14 Casper", browseId: nil)])
+        ]
+        let related = [
+            Track(id: "rmx1", title: "Ai Là Người Thương Em? (Remix)", artists: [ArtistLink(name: "DJ Mix", browseId: nil)]),
+            Track(id: "cov1", title: "Ai Là Người Thương Em? (Acoustic Cover)", artists: [ArtistLink(name: "Cover Artist", browseId: nil)])
+        ]
 
-        let ranked = RecommendationEngine.rankSpotifyNextTracks(
+        let queue = RecommendationEngine.buildSpotifyStyleQueue(
             seed: seed,
-            radioCandidates: [sameArtist1, sameArtist2, remixTrack, otherBallad],
-            relatedCandidates: [coverTrack, otherBallad],
+            radioTracks: radio,
+            relatedTracks: related,
             limit: 10
         )
+        let ids = Set(queue.map(\.id))
+        XCTAssertFalse(ids.contains("orig1"))
+        XCTAssertTrue(ids.contains("rmx1"), "Remix must not be filtered out")
+        XCTAssertTrue(ids.contains("cov1"), "Cover must not be filtered out")
+        XCTAssertEqual(queue.count, 5)
+    }
 
-        let ids = Set(ranked.map(\.id))
-        XCTAssertTrue(ids.contains("rmx1"), "Remixes must NOT be filtered out")
-        XCTAssertTrue(ids.contains("cov1"), "Covers must NOT be filtered out")
-        XCTAssertEqual(ranked.count, 5)
-        // First upcoming track after seed should space away from Quân A.P
-        XCTAssertNotEqual(ranked.first?.artists.first?.name, "Quân A.P")
+    func testContextAwareRecentItemsAndSavedPlaylistsToggle() {
+        let track = Track(id: "t1", title: "Standalone Song")
+        let playlist = SavedPlaylistRecord(
+            id: "PL123",
+            title: "V-Pop Hits",
+            subtitle: "Playlist",
+            thumbnailURL: nil,
+            isAlbum: false,
+            isAutoMix: false,
+            tracks: [track]
+        )
+
+        var recents: [RecentPlayedItem] = []
+        recents = ListeningHistoryStore.updatedRecentItems(recents, with: .playlist(playlist))
+        recents = ListeningHistoryStore.updatedRecentItems(recents, with: .track(track))
+        recents = ListeningHistoryStore.updatedRecentItems(recents, with: .playlist(playlist))
+        XCTAssertEqual(recents.count, 2)
+        if case let .playlist(top) = recents.first {
+            XCTAssertEqual(top.id, "PL123")
+        } else {
+            XCTFail("Expected playlist at top of recents")
+        }
+
+        let (afterSave, savedNow) = SavedPlaylistsStore.toggled([], record: playlist)
+        XCTAssertTrue(savedNow)
+        XCTAssertEqual(afterSave.count, 1)
+        let (afterUnsave, savedAfter) = SavedPlaylistsStore.toggled(afterSave, record: playlist)
+        XCTAssertFalse(savedAfter)
+        XCTAssertTrue(afterUnsave.isEmpty)
+    }
+
+    func testBetterLyricsSSEAndUnisonParsing() {
+        let sse = """
+        event: provider
+        data: {"provider":"lrclib","results":{"synced":"[00:05.00]Line one\\n[00:10.00]Line two"}}
+
+        event: done
+        data: [DONE]
+        """
+        let sseParsed = LyricsService.parseBetterLyricsSSE(sse)
+        XCTAssertEqual(sseParsed?.providerName, "LRCLib")
+        XCTAssertEqual(sseParsed?.syncKind, .line)
+        XCTAssertEqual(sseParsed?.lines.count, 2)
+
+        let unisonPayload: [String: Any] = [
+            "format": "lrc",
+            "lyrics": "[00:02.00]Xin chào\n[00:06.00]Thế giới"
+        ]
+        let unisonParsed = LyricsService.parseUnisonData(unisonPayload)
+        XCTAssertEqual(unisonParsed?.providerName, "Unison")
+        XCTAssertEqual(unisonParsed?.syncKind, .line)
+        XCTAssertEqual(unisonParsed?.lines.count, 2)
     }
 }

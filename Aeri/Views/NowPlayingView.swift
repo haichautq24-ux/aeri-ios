@@ -1,5 +1,4 @@
 import SwiftUI
-import UIKit
 
 struct NowPlayingView: View {
     private enum DisplayMode {
@@ -106,38 +105,33 @@ struct NowPlayingView: View {
         }
     }
 
-    // MARK: - Artwork Hero Mode (Portrait adaptation of Screenshot 6)
+    // MARK: - Artwork Hero Mode (Portrait adaptation with YouTube-style Ambient Mode glow)
 
     private func artworkModeBody(_ track: Track) -> some View {
         VStack(spacing: 12) {
             Spacer(minLength: 4)
-            CrossfadingCoverView(
-                url: track.highResArtworkURL ?? track.thumbnailURL,
-                size: 312,
-                cornerRadius: 14
-            )
-            .background {
+            ZStack {
                 if settings.ambientModeEnabled {
-                    YouTubeAmbientHalo(
-                        image: player.currentCoverImage,
-                        fallbackColor: player.processedArt?.primaryColor ?? settings.accentColor,
-                        artRevision: player.artRevision,
-                        isPlaying: player.isPlaying,
-                        reduceAnimations: settings.reduceAnimations
-                    )
+                    ambientGlowHalo
                 }
+
+                CrossfadingCoverView(
+                    url: track.highResArtworkURL ?? track.thumbnailURL,
+                    size: 306,
+                    cornerRadius: 14
+                )
+                .matchedGeometryEffect(id: "np-cover", in: coverNamespace)
+                .scaleEffect(player.isPlaying ? 1.0 : 0.88)
+                .shadow(
+                    color: .black.opacity(player.isPlaying ? 0.55 : 0.25),
+                    radius: player.isPlaying ? 28 : 12,
+                    y: player.isPlaying ? 16 : 6
+                )
+                .animation(
+                    settings.reduceAnimations ? nil : .spring(response: 0.48 / max(settings.animationSpeed, 0.25), dampingFraction: 0.76),
+                    value: player.isPlaying
+                )
             }
-            .matchedGeometryEffect(id: "np-cover", in: coverNamespace)
-            .scaleEffect(player.isPlaying ? 1.0 : 0.86)
-            .shadow(
-                color: .black.opacity(player.isPlaying ? 0.55 : 0.25),
-                radius: player.isPlaying ? 30 : 12,
-                y: player.isPlaying ? 16 : 6
-            )
-            .animation(
-                settings.reduceAnimations ? nil : .spring(response: 0.48 / max(settings.animationSpeed, 0.25), dampingFraction: 0.74),
-                value: player.isPlaying
-            )
 
             if let err = player.playbackError {
                 Text(err)
@@ -150,6 +144,61 @@ struct NowPlayingView: View {
             }
             Spacer(minLength: 4)
         }
+    }
+
+    /// YouTube-style Ambient Mode glow: a heavily blurred, color-boosted copy of the album cover
+    /// radiating softly outward from behind the artwork (static between song changes for 120fps efficiency).
+    @ViewBuilder
+    private var ambientGlowHalo: some View {
+        let glowOpacity: Double = player.isPlaying ? 0.72 : 0.44
+        let glowScale: CGFloat = player.isPlaying ? 1.0 : 0.90
+
+        Group {
+            if let cover = player.currentCoverImage {
+                Image(uiImage: cover)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: 348, height: 348)
+                    .saturation(1.65)
+                    .brightness(0.06)
+                    .blur(radius: 54)
+                    .opacity(glowOpacity)
+                    .mask(
+                        RadialGradient(
+                            stops: [
+                                .init(color: .white, location: 0.25),
+                                .init(color: .white.opacity(0.62), location: 0.58),
+                                .init(color: .clear, location: 1.0)
+                            ],
+                            center: .center,
+                            startRadius: 40,
+                            endRadius: 215
+                        )
+                    )
+                    .frame(width: 430, height: 430)
+                    .id(player.artRevision)
+                    .transition(.opacity)
+            } else if let art = player.processedArt {
+                Circle()
+                    .fill(
+                        RadialGradient(
+                            colors: [
+                                art.accentColor.opacity(0.55),
+                                art.primaryColor.opacity(0.32),
+                                .clear
+                            ],
+                            center: .center,
+                            startRadius: 20,
+                            endRadius: 200
+                        )
+                    )
+                    .frame(width: 400, height: 400)
+            }
+        }
+        .scaleEffect(glowScale)
+        .allowsHitTesting(false)
+        .animation(settings.reduceAnimations ? nil : .easeInOut(duration: 0.65), value: player.artRevision)
+        .animation(settings.reduceAnimations ? nil : .easeInOut(duration: 0.45), value: player.isPlaying)
     }
 
     // MARK: - Compact Header (Lyrics & Queue modes)
@@ -246,15 +295,13 @@ struct NowPlayingView: View {
                 Button("45 phút") { player.setSleepTimer(minutes: 45) }
                 Button("60 phút") { player.setSleepTimer(minutes: 60) }
             }
-            Divider()
-            Button {
+            Button(
+                settings.ambientModeEnabled ? "Tắt chế độ xung quanh" : "Bật chế độ xung quanh",
+                systemImage: settings.ambientModeEnabled ? "sun.max.fill" : "sun.max"
+            ) {
                 settings.ambientModeEnabled.toggle()
-            } label: {
-                Label(
-                    settings.ambientModeEnabled ? "Tắt chế độ xung quanh" : "Bật chế độ xung quanh",
-                    systemImage: settings.ambientModeEnabled ? "sun.max.fill" : "sun.max"
-                )
             }
+            Divider()
             Button("Cài đặt Aeri", systemImage: "gearshape") {
                 showSettings = true
             }
@@ -397,71 +444,7 @@ struct NowPlayingView: View {
         if downloads.isDownloaded(track.id) {
             return "OFFLINE M4A"
         }
-        if player.usedDataSaverForCurrentTrack {
-            return "4G · TIẾT KIỆM"
-        }
-        return player.currentStreamQuality.badgeText
-    }
-}
-
-/// YouTube-style Ambient Mode ("Chế độ xung quanh"): feathered edge-color glow radiating smoothly
-/// from the album artwork into the dark backdrop without running any continuous per-frame shader loop.
-private struct YouTubeAmbientHalo: View {
-    let image: UIImage?
-    let fallbackColor: Color
-    let artRevision: Int
-    let isPlaying: Bool
-    let reduceAnimations: Bool
-
-    var body: some View {
-        ZStack {
-            if let image {
-                // Wide atmospheric color bleed spreading outward past the cover frame
-                Image(uiImage: image)
-                    .resizable()
-                    .scaledToFill()
-                    .frame(width: 356, height: 356)
-                    .saturation(1.75)
-                    .brightness(0.08)
-                    .blur(radius: 54)
-                    .opacity(isPlaying ? 0.70 : 0.36)
-                    .mask(
-                        RadialGradient(
-                            colors: [.white, .white.opacity(0.65), .clear],
-                            center: .center,
-                            startRadius: 95,
-                            endRadius: 245
-                        )
-                    )
-
-                // Tight luminous edge bleed right behind the artwork borders
-                Image(uiImage: image)
-                    .resizable()
-                    .scaledToFill()
-                    .frame(width: 326, height: 326)
-                    .saturation(1.45)
-                    .brightness(0.04)
-                    .blur(radius: 26)
-                    .opacity(isPlaying ? 0.52 : 0.22)
-            } else {
-                Circle()
-                    .fill(
-                        RadialGradient(
-                            colors: [fallbackColor.opacity(isPlaying ? 0.55 : 0.28), .clear],
-                            center: .center,
-                            startRadius: 60,
-                            endRadius: 230
-                        )
-                    )
-                    .frame(width: 440, height: 440)
-            }
-        }
-        .frame(width: 480, height: 480)
-        .drawingGroup()
-        .allowsHitTesting(false)
-        .scaleEffect(isPlaying ? 1.0 : 0.90)
-        .animation(reduceAnimations ? nil : .easeInOut(duration: 0.65), value: artRevision)
-        .animation(reduceAnimations ? nil : .easeInOut(duration: 0.45), value: isPlaying)
+        return player.activeStreamBadge
     }
 }
 

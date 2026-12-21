@@ -8,10 +8,13 @@ final class ListeningHistoryStore {
     static let shared = ListeningHistoryStore()
 
     private(set) var entries: [HistoryEntry] = []
+    private(set) var recentItems: [RecentPlayedItem] = []
     private(set) var historyVersion: Int = 0
 
     private let fileURL: URL
+    private let recentItemsURL: URL
     private let maxEntries = 500
+    private let maxRecentItems = 24
 
     init() {
         let fm = FileManager.default
@@ -19,10 +22,11 @@ final class ListeningHistoryStore {
         let dir = appSupport.appendingPathComponent("Aeri", isDirectory: true)
         try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
         self.fileURL = dir.appendingPathComponent("listening_history.json")
+        self.recentItemsURL = dir.appendingPathComponent("recent_items.json")
         load()
     }
 
-    func recordPlay(track: Track) {
+    func recordPlay(track: Track, sourcePlaylist: SavedPlaylistRecord? = nil) {
         let genres = Self.detectGenres(for: track)
         let now = Date()
 
@@ -48,8 +52,37 @@ final class ListeningHistoryStore {
         if entries.count > maxEntries {
             entries = Array(entries.prefix(maxEntries))
         }
+
+        // Context-aware Recently Played: playlist when played inside a playlist, standalone song otherwise
+        let recentItem: RecentPlayedItem = sourcePlaylist.map { .playlist($0) } ?? .track(track)
+        recentItems = Self.updatedRecentItems(recentItems, with: recentItem, maxCount: maxRecentItems)
+
         historyVersion += 1
         save()
+        saveRecentItems()
+    }
+
+    func recentPlaylist(id: String) -> SavedPlaylistRecord? {
+        for item in recentItems {
+            if case let .playlist(record) = item, record.id == id {
+                return record
+            }
+        }
+        return nil
+    }
+
+    nonisolated static func updatedRecentItems(
+        _ list: [RecentPlayedItem],
+        with item: RecentPlayedItem,
+        maxCount: Int = 24
+    ) -> [RecentPlayedItem] {
+        var copy = list
+        copy.removeAll { $0.id == item.id }
+        copy.insert(item, at: 0)
+        if copy.count > maxCount {
+            copy = Array(copy.prefix(maxCount))
+        }
+        return copy
     }
 
     /// Imports listening history & liked songs from a signed-in Google / YouTube Music account,
@@ -105,8 +138,10 @@ final class ListeningHistoryStore {
 
     func clearHistory() {
         entries.removeAll()
+        recentItems.removeAll()
         historyVersion += 1
         save()
+        saveRecentItems()
     }
 
     // MARK: - Listening Intelligence Queries
@@ -270,16 +305,32 @@ final class ListeningHistoryStore {
     // MARK: - Persistence
 
     private func load() {
-        guard let data = try? Data(contentsOf: fileURL),
-              let decoded = try? JSONDecoder().decode([HistoryEntry].self, from: data) else {
-            return
+        if let data = try? Data(contentsOf: fileURL),
+           let decoded = try? JSONDecoder().decode([HistoryEntry].self, from: data) {
+            entries = decoded
         }
-        entries = decoded
+        if let recentData = try? Data(contentsOf: recentItemsURL),
+           let decodedRecent = try? JSONDecoder().decode([RecentPlayedItem].self, from: recentData) {
+            recentItems = decodedRecent
+        } else if !entries.isEmpty {
+            // One-time migration for existing users so Recently Played is populated immediately
+            recentItems = entries.prefix(12).map { .track($0.track) }
+        }
     }
 
     private func save() {
         let snapshot = entries
         let targetURL = fileURL
+        Task.detached(priority: .utility) {
+            if let data = try? JSONEncoder().encode(snapshot) {
+                try? data.write(to: targetURL, options: .atomic)
+            }
+        }
+    }
+
+    private func saveRecentItems() {
+        let snapshot = recentItems
+        let targetURL = recentItemsURL
         Task.detached(priority: .utility) {
             if let data = try? JSONEncoder().encode(snapshot) {
                 try? data.write(to: targetURL, options: .atomic)

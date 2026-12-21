@@ -82,7 +82,7 @@ struct AeriApp: App {
     @State private var history = ListeningHistoryStore.shared
     @State private var recommendations = RecommendationEngine.shared
     @State private var searchHistory = SearchHistoryStore.shared
-    @State private var networkMonitor = NetworkMonitor.shared
+    @State private var savedPlaylists = SavedPlaylistsStore.shared
 
     var body: some Scene {
         WindowGroup {
@@ -94,7 +94,7 @@ struct AeriApp: App {
                 .environment(history)
                 .environment(recommendations)
                 .environment(searchHistory)
-                .environment(networkMonitor)
+                .environment(savedPlaylists)
                 .tint(settings.accentColor)
                 .preferredColorScheme(.dark)
                 .task {
