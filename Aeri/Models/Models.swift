@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 
 struct ArtistLink: Identifiable, Hashable, Codable, Sendable {
     var id: String { browseId ?? name }
@@ -38,7 +39,7 @@ struct Track: Identifiable, Hashable, Codable, Sendable {
 
     var artistLine: String {
         let joined = artists.map(\.name).joined(separator: ", ")
-        return joined.isEmpty ? "Unknown Artist" : joined
+        return joined.isEmpty ? "Nghệ sĩ không rõ" : joined
     }
 
     var highResArtworkURL: URL? {
@@ -69,6 +70,7 @@ enum BrowseTarget: Hashable, Codable, Sendable {
     case album(id: String)
     case playlist(id: String)
     case artist(id: String)
+    case mood(title: String, params: String)
 }
 
 struct MediaCard: Identifiable, Hashable, Sendable {
@@ -101,6 +103,38 @@ struct MediaShelf: Identifiable, Sendable {
 
 struct HomeFeed: Sendable {
     let chips: [HomeChip]
+    let shelves: [MediaShelf]
+}
+
+struct MoodItem: Identifiable, Hashable, Sendable {
+    var id: String { "\(title)-\(params)" }
+    let title: String
+    let params: String
+    /// ARGB 32-bit color from YouTube Music `leftStripeColor`.
+    let stripeARGB: UInt32
+
+    var stripeColor: Color {
+        guard stripeARGB != 0 else { return Color.accentColor }
+        let r = Double((stripeARGB >> 16) & 0xFF) / 255.0
+        let g = Double((stripeARGB >> 8) & 0xFF) / 255.0
+        let b = Double(stripeARGB & 0xFF) / 255.0
+        return Color(red: r, green: g, blue: b)
+    }
+}
+
+struct MoodGroup: Identifiable, Sendable {
+    var id: String { title }
+    let title: String
+    let moods: [MoodItem]
+}
+
+struct ChartsResult: Sendable {
+    let playlists: [MediaCard]
+    let topTracks: [Track]
+}
+
+struct MoodCategoryDetail: Sendable {
+    let title: String
     let shelves: [MediaShelf]
 }
 
@@ -230,6 +264,14 @@ enum RepeatMode: String, CaseIterable, Sendable {
         case .one: return "repeat.1"
         }
     }
+
+    var vietnameseLabel: String {
+        switch self {
+        case .off: return "Tắt lặp lại"
+        case .all: return "Lặp toàn bộ"
+        case .one: return "Lặp 1 bài"
+        }
+    }
 }
 
 struct GoogleSession: Codable, Sendable {
@@ -260,6 +302,106 @@ struct DownloadedTrack: Identifiable, Codable, Hashable, Sendable {
     let fileName: String
     let fileSizeBytes: Int64
     let downloadedAt: Date
+}
+
+enum AppThemeStyle: String, CaseIterable, Identifiable, Codable {
+    case aeriGlass = "Aeri Glass"
+    case appleMusic = "Apple Music"
+    case oledDark = "OLED Đen Tuyền"
+
+    var id: String { rawValue }
+}
+
+enum AccentPreset: String, CaseIterable, Identifiable, Codable {
+    case applePink = "Hồng Apple Music"
+    case aeriCoral = "Đỏ Aeri"
+    case oceanBlue = "Xanh Đại Dương"
+    case violet = "Tím Neon"
+    case emerald = "Xanh Ngọc"
+    case amber = "Vàng Hổ Phách"
+
+    var id: String { rawValue }
+
+    var color: Color {
+        switch self {
+        case .applePink: return Color(red: 0.980, green: 0.141, blue: 0.235)
+        case .aeriCoral: return Color(red: 1.000, green: 0.306, blue: 0.271)
+        case .oceanBlue: return Color(red: 0.231, green: 0.510, blue: 0.965)
+        case .violet: return Color(red: 0.659, green: 0.333, blue: 0.969)
+        case .emerald: return Color(red: 0.063, green: 0.725, blue: 0.506)
+        case .amber: return Color(red: 0.961, green: 0.620, blue: 0.043)
+        }
+    }
+}
+
+enum ContentLocale: String, CaseIterable, Identifiable, Codable {
+    case vietnam = "vi_VN"
+    case unitedStates = "en_US"
+    case japan = "ja_JP"
+    case korea = "ko_KR"
+
+    var id: String { rawValue }
+
+    var hl: String {
+        String(rawValue.prefix(2))
+    }
+
+    var gl: String {
+        String(rawValue.suffix(2))
+    }
+
+    var displayName: String {
+        switch self {
+        case .vietnam: return "Tiếng Việt (Việt Nam)"
+        case .unitedStates: return "English (United States)"
+        case .japan: return "日本語 (日本)"
+        case .korea: return "한국어 (대한민국)"
+        }
+    }
+}
+
+enum LyricsFontScale: String, CaseIterable, Identifiable, Codable {
+    case small = "Nhỏ"
+    case medium = "Vừa"
+    case large = "Lớn"
+
+    var id: String { rawValue }
+
+    var activeSize: CGFloat {
+        switch self {
+        case .small: return 22
+        case .medium: return 27
+        case .large: return 32
+        }
+    }
+
+    var inactiveSize: CGFloat {
+        activeSize - 2
+    }
+}
+
+enum EQPreset: String, CaseIterable, Identifiable, Codable {
+    case flat = "Phẳng"
+    case bassBoost = "Tăng Bass"
+    case pop = "Pop"
+    case rock = "Rock"
+    case vocal = "Giọng hát"
+    case acoustic = "Acoustic"
+    case lofi = "Lo-Fi"
+
+    var id: String { rawValue }
+
+    var gains: [Double] {
+        switch self {
+        case .flat: return [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+        case .bassBoost: return [6, 5, 4, 2, 0, 0, 0, 1, 1, 2]
+        case .pop: return [-1, 2, 4, 3, 1, -1, 1, 2, 3, 2]
+        case .rock: return [4, 3, 1, -1, -2, 0, 2, 4, 4, 3]
+        case .vocal: return [-2, -2, -1, 2, 4, 5, 4, 2, 0, -1]
+        case .acoustic: return [2, 2, 1, 0, 1, 1, 2, 3, 2, 1]
+        case .lofi: return [3, 2, 1, 0, -1, -2, -3, -4, -5, -6]
+        }
+    }
 }
 
 extension URL {

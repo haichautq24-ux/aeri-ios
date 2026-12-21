@@ -69,4 +69,12 @@ final class CoreParserTests: XCTestCase {
         XCTAssertEqual(parsed?.lines.first?.startMs, 10_500)
         XCTAssertEqual(parsed?.lines.last?.startMs, 15_250)
     }
+
+    func testEQPresetsHaveTenBandsAndVietnamLocale() {
+        for preset in EQPreset.allCases {
+            XCTAssertEqual(preset.gains.count, 10)
+        }
+        XCTAssertEqual(ContentLocale.vietnam.hl, "vi")
+        XCTAssertEqual(ContentLocale.vietnam.gl, "VN")
+    }
 }

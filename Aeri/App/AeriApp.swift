@@ -38,6 +38,7 @@ struct AeriApp: App {
     @State private var player = AudioPlayerManager.shared
     @State private var downloads = DownloadManager.shared
     @State private var sessionStore = SessionStore.shared
+    @State private var settings = SettingsStore.shared
 
     var body: some Scene {
         WindowGroup {
@@ -45,6 +46,9 @@ struct AeriApp: App {
                 .environment(player)
                 .environment(downloads)
                 .environment(sessionStore)
+                .environment(settings)
+                .tint(settings.accentColor)
+                .preferredColorScheme(.dark)
         }
     }
 }

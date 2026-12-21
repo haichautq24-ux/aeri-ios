@@ -1,8 +1,10 @@
 import SwiftUI
 
-/// Apple Music Sing-style full-screen synced karaoke lyrics with blurred inactive lines and smooth fade edges.
+/// Karaoke synced lyrics matching Aeri's Apple Music theme (Screenshot 7):
+/// active words glow bright white while inactive lines softly blur out for cinematic focus.
 struct LyricsView: View {
     @Environment(AudioPlayerManager.self) private var player
+    @Environment(SettingsStore.self) private var settings
 
     var body: some View {
         Group {
@@ -10,12 +12,12 @@ struct LyricsView: View {
                 VStack(spacing: 12) {
                     ProgressView()
                         .tint(.white)
-                    Text("Loading Lyrics...")
+                    Text("Đang tìm lời bài hát...")
                         .font(.subheadline)
                         .foregroundStyle(.white.opacity(0.7))
                 }
             } else if let lyrics = player.currentLyrics {
-                let currentMs = Int(player.currentTime * 1000)
+                let currentMs = Int((player.currentTime + settings.lyricsOffsetSeconds) * 1000)
                 let activeIdx = activeLineIndex(in: lyrics, atMs: currentMs)
 
                 ScrollViewReader { proxy in
@@ -35,24 +37,25 @@ struct LyricsView: View {
                                 .contentShape(Rectangle())
                                 .onTapGesture {
                                     if lyrics.syncKind != .unsynced {
-                                        player.seek(to: Double(line.startMs) / 1000.0)
+                                        let targetSec = Double(line.startMs) / 1000.0 - settings.lyricsOffsetSeconds
+                                        player.seek(to: max(0, targetSec))
                                     }
                                 }
                             }
 
-                            Text("Lyrics provided by \(lyrics.providerName)")
+                            Text("Nguồn lời bài hát: \(lyrics.providerName)")
                                 .font(.caption)
                                 .foregroundStyle(.white.opacity(0.45))
                                 .padding(.top, 20)
                         }
-                        .padding(.vertical, 72)
+                        .padding(.vertical, 76)
                     }
                     .mask(
                         LinearGradient(
                             stops: [
                                 .init(color: .clear, location: 0.0),
-                                .init(color: .black, location: 0.12),
-                                .init(color: .black, location: 0.88),
+                                .init(color: .black, location: 0.14),
+                                .init(color: .black, location: 0.86),
                                 .init(color: .clear, location: 1.0)
                             ],
                             startPoint: .top,
@@ -61,16 +64,16 @@ struct LyricsView: View {
                     )
                     .onChange(of: activeIdx) { _, newIndex in
                         guard let newIndex, lyrics.lines.indices.contains(newIndex) else { return }
-                        withAnimation(.spring(response: 0.55, dampingFraction: 0.86)) {
+                        withAnimation(.spring(response: 0.52, dampingFraction: 0.86)) {
                             proxy.scrollTo(lyrics.lines[newIndex].id, anchor: .center)
                         }
                     }
                 }
             } else {
                 ContentUnavailableView(
-                    "No Lyrics Available",
+                    "Chưa có lời bài hát",
                     systemImage: "quote.bubble",
-                    description: Text("No synced or plain lyrics were found for this song.")
+                    description: Text("Không tìm thấy lời đồng bộ hoặc lời thường cho bài hát này.")
                 )
             }
         }
@@ -84,19 +87,26 @@ struct LyricsView: View {
         syncKind: LyricsSyncKind,
         currentMs: Int
     ) -> some View {
-        let shouldBlur = (syncKind != .unsynced && !isActive && distance >= 2)
+        let activeSize = settings.lyricsFontScale.activeSize
+        let inactiveSize = settings.lyricsFontScale.inactiveSize
+        let blurRadius: CGFloat = {
+            guard settings.blurInactiveLyrics, syncKind != .unsynced, !isActive else { return 0 }
+            return distance <= 1 ? 1.8 : 3.2
+        }()
+
         if syncKind == .word && !line.words.isEmpty && isActive {
             Text(wordSyncedAttributedString(words: line.words, currentMs: currentMs))
-                .font(.system(size: 27, weight: .bold))
+                .font(.system(size: activeSize, weight: .bold))
                 .lineSpacing(5)
-                .shadow(color: .white.opacity(0.25), radius: 8)
+                .shadow(color: settings.lyricsWordGlow ? .white.opacity(0.55) : .clear, radius: 10)
                 .scaleEffect(1.03, anchor: .leading)
         } else {
             Text(line.text)
-                .font(.system(size: isActive ? 27 : 25, weight: .bold))
-                .foregroundStyle(isActive || syncKind == .unsynced ? Color.white : Color.white.opacity(0.36))
+                .font(.system(size: isActive ? activeSize : inactiveSize, weight: .bold))
+                .foregroundStyle(isActive || syncKind == .unsynced ? Color.white : Color.white.opacity(0.32))
                 .lineSpacing(5)
-                .blur(radius: shouldBlur ? 1.1 : 0)
+                .shadow(color: (isActive && settings.lyricsWordGlow) ? .white.opacity(0.45) : .clear, radius: 10)
+                .blur(radius: blurRadius)
                 .scaleEffect(isActive ? 1.03 : 1.0, anchor: .leading)
                 .animation(.easeOut(duration: 0.25), value: isActive)
         }
@@ -107,7 +117,7 @@ struct LyricsView: View {
         for word in words {
             var part = AttributedString(word.text)
             let isSung = currentMs >= word.startMs
-            part.foregroundColor = isSung ? .white : .white.opacity(0.36)
+            part.foregroundColor = isSung ? .white : .white.opacity(0.34)
             result.append(part)
         }
         return result

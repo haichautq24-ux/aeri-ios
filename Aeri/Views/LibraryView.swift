@@ -4,6 +4,7 @@ struct LibraryView: View {
     @Environment(AudioPlayerManager.self) private var player
     @Environment(DownloadManager.self) private var downloads
     @Environment(SessionStore.self) private var sessionStore
+    @Environment(SettingsStore.self) private var settings
 
     @State private var showLoginSheet = false
     @State private var playlists: [MediaCard] = []
@@ -19,43 +20,44 @@ struct LibraryView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
-                // Apple Music-style top category rows with pink-red icons
+                // Category list with Apple Music / Aeri frosted card styling
                 VStack(spacing: 0) {
                     if sessionStore.isSignedIn {
                         NavigationLink {
-                            LibraryCardCollectionView(title: "Playlists", cards: playlists)
+                            LibraryCardCollectionView(title: "Danh sách phát", cards: playlists)
                         } label: {
-                            categoryRow(title: "Playlists", systemImage: "music.note.list", count: playlists.count)
+                            categoryRow(title: "Danh sách phát", systemImage: "music.note.list", count: playlists.count)
                         }
-                        Divider().padding(.leading, 52)
+                        Divider().background(.white.opacity(0.12)).padding(.leading, 52)
 
                         NavigationLink {
-                            LibraryCardCollectionView(title: "Artists", cards: artists)
+                            LibraryCardCollectionView(title: "Nghệ sĩ", cards: artists)
                         } label: {
-                            categoryRow(title: "Artists", systemImage: "music.mic", count: artists.count)
+                            categoryRow(title: "Nghệ sĩ", systemImage: "music.mic", count: artists.count)
                         }
-                        Divider().padding(.leading, 52)
+                        Divider().background(.white.opacity(0.12)).padding(.leading, 52)
 
                         NavigationLink {
-                            LibraryCardCollectionView(title: "Albums", cards: albums)
+                            LibraryCardCollectionView(title: "Đĩa nhạc", cards: albums)
                         } label: {
-                            categoryRow(title: "Albums", systemImage: "square.stack", count: albums.count)
+                            categoryRow(title: "Đĩa nhạc", systemImage: "square.stack", count: albums.count)
                         }
-                        Divider().padding(.leading, 52)
+                        Divider().background(.white.opacity(0.12)).padding(.leading, 52)
 
                         NavigationLink(value: BrowseTarget.playlist(id: "VLLM")) {
-                            categoryRow(title: "Favorite Songs", systemImage: "star.fill", count: nil)
+                            categoryRow(title: "Bài hát đã thích", systemImage: "heart.fill", count: nil)
                         }
-                        Divider().padding(.leading, 52)
+                        Divider().background(.white.opacity(0.12)).padding(.leading, 52)
                     }
 
                     NavigationLink {
                         DownloadedTracksView()
                     } label: {
-                        categoryRow(title: "Downloaded", systemImage: "arrow.down.circle", count: downloads.downloads.count)
+                        categoryRow(title: "Đã tải xuống (.m4a)", systemImage: "arrow.down.circle.fill", count: downloads.downloads.count)
                     }
-                    Divider().padding(.leading, 52)
                 }
+                .padding(.horizontal, 14)
+                .background(.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                 .padding(.horizontal)
 
                 if !sessionStore.isSignedIn {
@@ -63,12 +65,12 @@ struct LibraryView: View {
                         .padding(.horizontal)
                 }
 
-                // Apple Music "Recently Added" 2-column grid
-                let recentCards = Array((albums + playlists).prefix(12))
+                let recentCards = Array((playlists + albums).prefix(12))
                 if !recentCards.isEmpty {
                     VStack(alignment: .leading, spacing: 14) {
-                        Text("Recently Added")
-                            .font(.title2.bold())
+                        Text("Thêm gần đây")
+                            .font(.title3.bold())
+                            .foregroundStyle(.white)
                             .padding(.horizontal)
 
                         LazyVGrid(columns: gridColumns, spacing: 18) {
@@ -79,20 +81,20 @@ struct LibraryView: View {
                                             ArtworkImage(
                                                 url: card.highResArtworkURL ?? card.thumbnailURL,
                                                 size: geo.size.width,
-                                                cornerRadius: 10,
+                                                cornerRadius: 12,
                                                 isCircle: card.isRound
                                             )
                                         }
                                         .aspectRatio(1, contentMode: .fit)
 
                                         Text(card.title)
-                                            .font(.subheadline)
-                                            .foregroundStyle(.primary)
+                                            .font(.subheadline.weight(.semibold))
+                                            .foregroundStyle(.white)
                                             .lineLimit(1)
                                         if !card.subtitle.isEmpty {
                                             Text(card.subtitle)
                                                 .font(.caption)
-                                                .foregroundStyle(.secondary)
+                                                .foregroundStyle(.white.opacity(0.65))
                                                 .lineLimit(1)
                                         }
                                     }
@@ -104,8 +106,9 @@ struct LibraryView: View {
                     }
                 } else if !downloads.downloads.isEmpty {
                     VStack(alignment: .leading, spacing: 14) {
-                        Text("Recently Downloaded")
-                            .font(.title2.bold())
+                        Text("Tải xuống gần đây")
+                            .font(.title3.bold())
+                            .foregroundStyle(.white)
                             .padding(.horizontal)
 
                         LazyVGrid(columns: gridColumns, spacing: 18) {
@@ -118,18 +121,18 @@ struct LibraryView: View {
                                             ArtworkImage(
                                                 url: item.track.highResArtworkURL ?? item.track.thumbnailURL,
                                                 size: geo.size.width,
-                                                cornerRadius: 10
+                                                cornerRadius: 12
                                             )
                                         }
                                         .aspectRatio(1, contentMode: .fit)
 
                                         Text(item.track.title)
-                                            .font(.subheadline)
-                                            .foregroundStyle(.primary)
+                                            .font(.subheadline.weight(.semibold))
+                                            .foregroundStyle(.white)
                                             .lineLimit(1)
                                         Text(item.track.artistLine)
                                             .font(.caption)
-                                            .foregroundStyle(.secondary)
+                                            .foregroundStyle(.white.opacity(0.65))
                                             .lineLimit(1)
                                     }
                                 }
@@ -140,16 +143,18 @@ struct LibraryView: View {
                     }
                 } else if isLoading {
                     ProgressView()
+                        .tint(.white)
                         .frame(maxWidth: .infinity)
                         .padding(.top, 30)
                 }
             }
-            .padding(.vertical, 8)
+            .padding(.vertical, 12)
         }
-        .navigationTitle("Library")
+        .aeriBackdrop()
+        .navigationTitle("Thư viện")
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                AccountToolbarButton()
+                AeriToolbarButtons()
             }
         }
         .refreshable {
@@ -179,48 +184,49 @@ struct LibraryView: View {
         HStack(spacing: 14) {
             Image(systemName: systemImage)
                 .font(.title3)
-                .foregroundStyle(Color.accentColor)
+                .foregroundStyle(settings.accentColor)
                 .frame(width: 28)
 
             Text(title)
-                .font(.title3)
-                .foregroundStyle(.primary)
+                .font(.body.weight(.medium))
+                .foregroundStyle(.white)
 
             Spacer()
 
             if let count, count > 0 {
                 Text("\(count)")
                     .font(.subheadline)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.white.opacity(0.6))
             }
             Image(systemName: "chevron.right")
                 .font(.caption.weight(.semibold))
-                .foregroundStyle(.tertiary)
+                .foregroundStyle(.white.opacity(0.35))
         }
-        .padding(.vertical, 12)
+        .padding(.vertical, 13)
         .contentShape(Rectangle())
     }
 
     private var signInPromptCard: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Sync Your YouTube Music Library")
+            Text("Đồng bộ Thư viện YouTube Music")
                 .font(.headline)
-            Text("Sign in with Google to see your Playlists, Artists, Albums, and Favorite Songs here.")
+                .foregroundStyle(.white)
+            Text("Đăng nhập Google để xem Playlist, Bài hát đã thích, Đĩa nhạc và Nghệ sĩ bạn đang theo dõi.")
                 .font(.subheadline)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.white.opacity(0.72))
             Button {
                 showLoginSheet = true
             } label: {
-                Text("Sign In")
+                Text("Đăng nhập với Google")
                     .font(.headline)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 8)
             }
             .buttonStyle(.borderedProminent)
-            .tint(Color.accentColor)
+            .tint(settings.accentColor)
         }
         .padding(16)
-        .background(.secondary.opacity(0.1), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .background(.white.opacity(0.1), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
     }
 
     private func loadLibrary() async {
@@ -249,7 +255,7 @@ private struct LibraryCardCollectionView: View {
     var body: some View {
         ScrollView {
             if cards.isEmpty {
-                ContentUnavailableView("No \(title)", systemImage: "music.note.list")
+                ContentUnavailableView("Chưa có \(title)", systemImage: "music.note.list")
                     .padding(.top, 80)
             } else {
                 LazyVGrid(columns: columns, spacing: 18) {
@@ -260,20 +266,20 @@ private struct LibraryCardCollectionView: View {
                                     ArtworkImage(
                                         url: card.highResArtworkURL ?? card.thumbnailURL,
                                         size: geo.size.width,
-                                        cornerRadius: 10,
+                                        cornerRadius: 12,
                                         isCircle: card.isRound
                                     )
                                 }
                                 .aspectRatio(1, contentMode: .fit)
 
                                 Text(card.title)
-                                    .font(.subheadline)
-                                    .foregroundStyle(.primary)
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(.white)
                                     .lineLimit(1)
                                 if !card.subtitle.isEmpty {
                                     Text(card.subtitle)
                                         .font(.caption)
-                                        .foregroundStyle(.secondary)
+                                        .foregroundStyle(.white.opacity(0.65))
                                         .lineLimit(1)
                                 }
                             }
@@ -284,6 +290,7 @@ private struct LibraryCardCollectionView: View {
                 .padding()
             }
         }
+        .aeriBackdrop()
         .navigationTitle(title)
     }
 }
@@ -291,6 +298,7 @@ private struct LibraryCardCollectionView: View {
 private struct DownloadedTracksView: View {
     @Environment(AudioPlayerManager.self) private var player
     @Environment(DownloadManager.self) private var downloads
+    @Environment(SettingsStore.self) private var settings
 
     var body: some View {
         List {
@@ -300,24 +308,24 @@ private struct DownloadedTracksView: View {
                         Button {
                             player.playQueue(downloads.downloads.map(\.track), startAt: 0, shuffle: false)
                         } label: {
-                            Label("Play", systemImage: "play.fill")
+                            Label("Phát", systemImage: "play.fill")
                                 .font(.headline)
-                                .foregroundStyle(Color.accentColor)
+                                .foregroundStyle(settings.accentColor)
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 12)
-                                .background(Color.accentColor.opacity(0.14), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                .background(settings.accentColor.opacity(0.16), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                         }
                         .buttonStyle(.plain)
 
                         Button {
                             player.playQueue(downloads.downloads.map(\.track), startAt: 0, shuffle: true)
                         } label: {
-                            Label("Shuffle", systemImage: "shuffle")
+                            Label("Trộn bài", systemImage: "shuffle")
                                 .font(.headline)
-                                .foregroundStyle(Color.accentColor)
+                                .foregroundStyle(settings.accentColor)
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 12)
-                                .background(Color.accentColor.opacity(0.14), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                .background(settings.accentColor.opacity(0.16), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                         }
                         .buttonStyle(.plain)
                     }
@@ -330,24 +338,28 @@ private struct DownloadedTracksView: View {
                         TrackRowView(track: entry.track) {
                             player.play(track: entry.track, inQueue: downloads.downloads.map(\.track))
                         }
+                        .listRowBackground(Color.white.opacity(0.06))
                         .swipeActions(edge: .trailing) {
-                            Button("Delete", role: .destructive) {
+                            Button("Xóa", role: .destructive) {
                                 downloads.removeDownload(videoId: entry.track.id)
                             }
                         }
                     }
                 } footer: {
-                    Text("\(downloads.downloads.count) songs • \(ByteCountFormatter.string(fromByteCount: downloads.totalStorageBytes, countStyle: .file))")
+                    Text("\(downloads.downloads.count) bài hát • \(ByteCountFormatter.string(fromByteCount: downloads.totalStorageBytes, countStyle: .file))")
                 }
             } else {
                 ContentUnavailableView(
-                    "No Downloaded Music",
+                    "Chưa có bài hát offline",
                     systemImage: "arrow.down.circle",
-                    description: Text("Music you download (.m4a) will appear here for offline listening.")
+                    description: Text("Chọn ••• ở bất kỳ bài hát nào để tải định dạng .m4a nghe không cần mạng.")
                 )
+                .listRowBackground(Color.clear)
             }
         }
         .listStyle(.plain)
-        .navigationTitle("Downloaded")
+        .scrollContentBackground(.hidden)
+        .aeriBackdrop()
+        .navigationTitle("Đã tải xuống")
     }
 }

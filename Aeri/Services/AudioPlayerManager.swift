@@ -20,6 +20,8 @@ final class AudioPlayerManager {
     private(set) var currentLyrics: LyricsResult?
     private(set) var isLoadingLyrics: Bool = false
     private(set) var likedTrackIds: Set<String> = []
+    private(set) var dislikedTrackIds: Set<String> = []
+    private(set) var sleepTimerRemainingSeconds: Int?
     var playbackError: String?
 
     var currentTrack: Track? {
@@ -33,21 +35,32 @@ final class AudioPlayerManager {
     private var playTask: Task<Void, Never>?
     private var lyricsTask: Task<Void, Never>?
     private var artworkTask: Task<Void, Never>?
+    private var sleepTimerTask: Task<Void, Never>?
     private var currentArtwork: MPMediaItemArtwork?
+    private var didTriggerCrossfade = false
+
+    private struct SavedPlaybackState: Codable {
+        let queue: [Track]
+        let index: Int
+        let position: Double
+    }
 
     init() {
         configureAudioSession()
         configureRemoteCommands()
         installTimeObserver()
         observeInterruptions()
+        restoreSavedPlaybackIfEnabled()
     }
 
     // MARK: - Playback Controls
 
     func play(track: Track, inQueue tracks: [Track]? = nil) {
+        let settings = SettingsStore.shared
         if let tracks, !tracks.isEmpty {
-            queue = tracks
-            if let idx = tracks.firstIndex(where: { $0.id == track.id }) {
+            let filtered = settings.hideExplicit ? tracks.filter { !$0.isExplicit || $0.id == track.id } : tracks
+            queue = filtered
+            if let idx = filtered.firstIndex(where: { $0.id == track.id }) {
                 currentIndex = idx
             } else {
                 queue.insert(track, at: 0)
@@ -56,21 +69,29 @@ final class AudioPlayerManager {
         } else {
             queue = [track]
             currentIndex = 0
-            Task { await loadRadioAfter(track: track) }
+            if settings.autoplay {
+                Task { await loadRadioAfter(track: track) }
+            }
         }
         startCurrentTrack()
     }
 
     func playQueue(_ tracks: [Track], startAt index: Int = 0, shuffle: Bool = false) {
-        guard !tracks.isEmpty else { return }
+        let settings = SettingsStore.shared
+        let source = settings.hideExplicit ? tracks.filter { !$0.isExplicit } : tracks
+        guard !source.isEmpty else { return }
+
         if shuffle {
-            queue = tracks.shuffled()
+            queue = source.shuffled()
             isShuffled = true
             currentIndex = 0
+            if settings.smartShuffle, let first = queue.first {
+                Task { await mixSmartShuffleRecommendations(seed: first) }
+            }
         } else {
-            queue = tracks
+            queue = source
             isShuffled = false
-            currentIndex = max(0, min(index, tracks.count - 1))
+            currentIndex = max(0, min(index, source.count - 1))
         }
         startCurrentTrack()
     }
@@ -120,18 +141,30 @@ final class AudioPlayerManager {
             player.pause()
             isPlaying = false
         } else {
+            if player.currentItem == nil {
+                startCurrentTrack(resumeAt: currentTime)
+                return
+            }
             try? AVAudioSession.sharedInstance().setActive(true)
-            player.play()
+            player.playImmediately(atRate: Float(SettingsStore.shared.playbackSpeed))
             isPlaying = true
         }
+        persistPlaybackState()
         updateNowPlayingInfo()
+    }
+
+    func applyPlaybackSpeed(_ speed: Double) {
+        if isPlaying {
+            player.rate = Float(speed)
+            updateNowPlayingInfo()
+        }
     }
 
     func next() {
         guard !queue.isEmpty else { return }
         if repeatMode == .one {
             seek(to: 0)
-            player.play()
+            player.playImmediately(atRate: Float(SettingsStore.shared.playbackSpeed))
             isPlaying = true
             return
         }
@@ -141,7 +174,7 @@ final class AudioPlayerManager {
         } else if repeatMode == .all {
             currentIndex = 0
             startCurrentTrack()
-        } else if let current = currentTrack {
+        } else if SettingsStore.shared.autoplay, let current = currentTrack {
             Task {
                 await loadRadioAfter(track: current)
                 if currentIndex + 1 < queue.count {
@@ -174,45 +207,97 @@ final class AudioPlayerManager {
         let cmTime = CMTime(seconds: clamped, preferredTimescale: 600)
         player.seek(to: cmTime, toleranceBefore: .zero, toleranceAfter: .zero)
         currentTime = clamped
+        persistPlaybackState()
         updateNowPlayingInfo()
     }
 
     func toggleShuffle() {
         isShuffled.toggle()
         guard isShuffled, let active = currentTrack, queue.count > 2 else { return }
-        var rest = queue
-        rest.remove(at: currentIndex)
-        rest.shuffle()
-        queue = [active] + rest
-        currentIndex = 0
+        let settings = SettingsStore.shared
+        if settings.shuffleOnlyUnplayed {
+            let playedAndCurrent = Array(queue[...currentIndex])
+            let upcoming = Array(queue[(currentIndex + 1)...]).shuffled()
+            queue = playedAndCurrent + upcoming
+        } else {
+            var rest = queue
+            rest.remove(at: currentIndex)
+            rest.shuffle()
+            queue = [active] + rest
+            currentIndex = 0
+        }
+        if settings.smartShuffle {
+            Task { await mixSmartShuffleRecommendations(seed: active) }
+        }
     }
 
     func cycleRepeatMode() {
         repeatMode = repeatMode.next
     }
 
+    // MARK: - Like / Dislike
+
     func toggleLike(_ track: Track) async {
         let willLike = !likedTrackIds.contains(track.id)
         if willLike {
             likedTrackIds.insert(track.id)
+            dislikedTrackIds.remove(track.id)
         } else {
             likedTrackIds.remove(track.id)
         }
         do {
             try await InnerTubeClient.shared.setLike(videoId: track.id, liked: willLike)
         } catch {
-            if willLike {
-                likedTrackIds.remove(track.id)
-            } else {
-                likedTrackIds.insert(track.id)
-            }
+            if willLike { likedTrackIds.remove(track.id) } else { likedTrackIds.insert(track.id) }
             playbackError = error.localizedDescription
+        }
+    }
+
+    func toggleDislike(_ track: Track) async {
+        let willDislike = !dislikedTrackIds.contains(track.id)
+        if willDislike {
+            dislikedTrackIds.insert(track.id)
+            likedTrackIds.remove(track.id)
+        } else {
+            dislikedTrackIds.remove(track.id)
+        }
+        do {
+            try await InnerTubeClient.shared.setDislike(videoId: track.id, disliked: willDislike)
+        } catch {
+            if willDislike { dislikedTrackIds.remove(track.id) } else { dislikedTrackIds.insert(track.id) }
+            playbackError = error.localizedDescription
+        }
+    }
+
+    // MARK: - Sleep Timer (Hẹn giờ ngủ)
+
+    func setSleepTimer(minutes: Int?) {
+        sleepTimerTask?.cancel()
+        guard let minutes, minutes > 0 else {
+            sleepTimerRemainingSeconds = nil
+            return
+        }
+        sleepTimerRemainingSeconds = minutes * 60
+        sleepTimerTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(1))
+                guard let self, let remaining = self.sleepTimerRemainingSeconds else { return }
+                if remaining <= 1 {
+                    self.sleepTimerRemainingSeconds = nil
+                    if self.isPlaying {
+                        self.togglePlayPause()
+                    }
+                    return
+                } else {
+                    self.sleepTimerRemainingSeconds = remaining - 1
+                }
+            }
         }
     }
 
     // MARK: - Internal Track Loading
 
-    private func startCurrentTrack() {
+    private func startCurrentTrack(resumeAt startOffset: Double = 0) {
         guard let track = currentTrack else { return }
         playTask?.cancel()
         lyricsTask?.cancel()
@@ -221,7 +306,8 @@ final class AudioPlayerManager {
         player.pause()
         isPlaying = false
         isLoading = true
-        currentTime = 0
+        didTriggerCrossfade = false
+        currentTime = startOffset
         duration = Double(track.durationSeconds ?? 0)
         playbackError = nil
         currentLyrics = nil
@@ -252,16 +338,38 @@ final class AudioPlayerManager {
 
                 if Task.isCancelled { return }
                 self.attachItem(item)
+                if startOffset > 0 {
+                    await self.player.seek(to: CMTime(seconds: startOffset, preferredTimescale: 600))
+                }
                 try? AVAudioSession.sharedInstance().setActive(true)
-                self.player.play()
+                self.player.volume = SettingsStore.shared.crossfadeEnabled ? 0.15 : 1.0
+                self.player.playImmediately(atRate: Float(SettingsStore.shared.playbackSpeed))
+                if SettingsStore.shared.crossfadeEnabled {
+                    self.rampVolume(to: 1.0, over: min(SettingsStore.shared.crossfadeSeconds * 0.5, 2.0))
+                }
                 self.isPlaying = true
                 self.isLoading = false
+                self.persistPlaybackState()
                 self.updateNowPlayingInfo()
             } catch {
                 if Task.isCancelled { return }
                 self.isLoading = false
                 self.isPlaying = false
                 self.playbackError = error.localizedDescription
+            }
+        }
+    }
+
+    private func rampVolume(to target: Float, over seconds: Double) {
+        let steps = 12
+        let startVol = player.volume
+        let delta = (target - startVol) / Float(steps)
+        let stepNs = UInt64((max(seconds, 0.2) / Double(steps)) * 1_000_000_000)
+        Task { @MainActor [weak self] in
+            for i in 1...steps {
+                try? await Task.sleep(nanoseconds: stepNs)
+                guard let self else { return }
+                self.player.volume = min(max(startVol + delta * Float(i), 0), 1)
             }
         }
     }
@@ -285,7 +393,7 @@ final class AudioPlayerManager {
     private func handleTrackFinished() {
         if repeatMode == .one {
             seek(to: 0)
-            player.play()
+            player.playImmediately(atRate: Float(SettingsStore.shared.playbackSpeed))
             isPlaying = true
         } else {
             next()
@@ -294,10 +402,26 @@ final class AudioPlayerManager {
 
     private func loadRadioAfter(track: Track) async {
         guard let radioTracks = try? await InnerTubeClient.shared.fetchRadio(videoId: track.id) else { return }
+        let hideExplicit = SettingsStore.shared.hideExplicit
         let existingIds = Set(queue.map(\.id))
-        let fresh = radioTracks.filter { !existingIds.contains($0.id) }
+        let fresh = radioTracks.filter { !existingIds.contains($0.id) && (!hideExplicit || !$0.isExplicit) }
         if !fresh.isEmpty {
             queue.append(contentsOf: fresh)
+        }
+    }
+
+    /// Smart shuffle: interleave one similar radio song after every 3 queued tracks (matches Aeri).
+    private func mixSmartShuffleRecommendations(seed: Track) async {
+        guard let radioTracks = try? await InnerTubeClient.shared.fetchRadio(videoId: seed.id, limit: 8) else { return }
+        let existingIds = Set(queue.map(\.id))
+        let candidates = radioTracks.filter { !existingIds.contains($0.id) }
+        guard !candidates.isEmpty else { return }
+
+        var offset = currentIndex + 3
+        for rec in candidates.prefix(4) {
+            guard offset <= queue.count else { break }
+            queue.insert(rec, at: offset)
+            offset += 4
         }
     }
 
@@ -324,6 +448,34 @@ final class AudioPlayerManager {
                 self?.currentArtwork = artwork
                 self?.updateNowPlayingInfo()
             }
+        }
+    }
+
+    private func persistPlaybackState() {
+        guard SettingsStore.shared.resumeOnLaunch, !queue.isEmpty, currentIndex >= 0 else { return }
+        let snapshot = SavedPlaybackState(
+            queue: Array(queue.prefix(30)),
+            index: min(currentIndex, max(0, min(queue.count, 30) - 1)),
+            position: currentTime
+        )
+        if let data = try? JSONEncoder().encode(snapshot) {
+            UserDefaults.standard.set(data, forKey: "aeri.savedPlayback")
+        }
+    }
+
+    private func restoreSavedPlaybackIfEnabled() {
+        guard SettingsStore.shared.resumeOnLaunch,
+              let data = UserDefaults.standard.data(forKey: "aeri.savedPlayback"),
+              let saved = try? JSONDecoder().decode(SavedPlaybackState.self, from: data),
+              !saved.queue.isEmpty else {
+            return
+        }
+        queue = saved.queue
+        currentIndex = max(0, min(saved.index, saved.queue.count - 1))
+        currentTime = saved.position
+        if let track = currentTrack {
+            duration = Double(track.durationSeconds ?? 0)
+            loadLyrics(for: track)
         }
     }
 
@@ -358,7 +510,7 @@ final class AudioPlayerManager {
                 case .ended:
                     if let rawOpt = info[AVAudioSessionInterruptionOptionKey] as? UInt,
                        AVAudioSession.InterruptionOptions(rawValue: rawOpt).contains(.shouldResume) {
-                        self.player.play()
+                        self.player.playImmediately(atRate: Float(SettingsStore.shared.playbackSpeed))
                         self.isPlaying = true
                         self.updateNowPlayingInfo()
                     }
@@ -380,6 +532,17 @@ final class AudioPlayerManager {
                 }
                 if let itemDur = self.player.currentItem?.duration.seconds, itemDur.isFinite && itemDur > 0 {
                     self.duration = itemDur
+                }
+
+                // Crossfade fade-out approaching track end
+                let settings = SettingsStore.shared
+                if settings.crossfadeEnabled && self.isPlaying && !self.didTriggerCrossfade && self.duration > 15 {
+                    let remaining = self.duration - self.currentTime
+                    let fadeWindow = max(1.0, min(settings.crossfadeSeconds, 12.0))
+                    if remaining > 0 && remaining <= fadeWindow && (self.currentIndex + 1 < self.queue.count || self.repeatMode == .all) {
+                        self.didTriggerCrossfade = true
+                        self.rampVolume(to: 0.05, over: remaining)
+                    }
                 }
             }
         }
@@ -444,7 +607,7 @@ final class AudioPlayerManager {
             MPMediaItemPropertyArtist: track.artistLine,
             MPMediaItemPropertyPlaybackDuration: duration,
             MPNowPlayingInfoPropertyElapsedPlaybackTime: currentTime,
-            MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? 1.0 : 0.0
+            MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? SettingsStore.shared.playbackSpeed : 0.0
         ]
         if let album = track.albumTitle {
             info[MPMediaItemPropertyAlbumTitle] = album

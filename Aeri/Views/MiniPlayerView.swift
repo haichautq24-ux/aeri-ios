@@ -6,24 +6,24 @@ struct MiniPlayerView: View {
     @Binding var showNowPlaying: Bool
 
     var body: some View {
-        HStack(spacing: 11) {
+        HStack(spacing: 10) {
             if let track = player.currentTrack {
                 ArtworkImage(
                     url: track.highResArtworkURL ?? track.thumbnailURL,
                     size: placement == .inline ? 32 : 40,
                     cornerRadius: 7
                 )
-                .shadow(color: .black.opacity(0.18), radius: 4, y: 2)
+                .shadow(color: .black.opacity(0.22), radius: 4, y: 2)
 
                 VStack(alignment: .leading, spacing: 1) {
                     Text(track.title)
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(.primary)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.white)
                         .lineLimit(1)
                     if placement != .inline {
                         Text(track.artistLine)
                             .font(.caption)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(.white.opacity(0.68))
                             .lineLimit(1)
                     }
                 }
@@ -32,6 +32,7 @@ struct MiniPlayerView: View {
 
                 if player.isLoading {
                     ProgressView()
+                        .tint(.white)
                         .controlSize(.small)
                         .frame(width: 32, height: 32)
                 } else {
@@ -40,7 +41,7 @@ struct MiniPlayerView: View {
                     } label: {
                         Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
                             .font(.title3)
-                            .foregroundStyle(.primary)
+                            .foregroundStyle(.white)
                             .frame(width: 32, height: 32)
                     }
                     .buttonStyle(.plain)
@@ -52,20 +53,20 @@ struct MiniPlayerView: View {
                     } label: {
                         Image(systemName: "forward.fill")
                             .font(.body)
-                            .foregroundStyle(.primary)
+                            .foregroundStyle(.white)
                             .frame(width: 30, height: 32)
                     }
                     .buttonStyle(.plain)
                 }
             } else {
                 ArtworkImage(url: nil, size: placement == .inline ? 30 : 38, cornerRadius: 7)
-                Text("Not Playing")
+                Text("Chưa phát nhạc")
                     .font(.subheadline.weight(.medium))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.white.opacity(0.6))
                 Spacer()
                 Image(systemName: "play.fill")
                     .font(.body)
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(.white.opacity(0.35))
                     .padding(.trailing, 4)
             }
         }

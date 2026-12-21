@@ -3,6 +3,7 @@ import SwiftUI
 struct CollectionDetailView: View {
     @Environment(AudioPlayerManager.self) private var player
     @Environment(DownloadManager.self) private var downloads
+    @Environment(SettingsStore.self) private var settings
 
     let id: String
     let isAlbum: Bool
@@ -15,57 +16,57 @@ struct CollectionDetailView: View {
         ScrollView {
             if isLoading && detail == nil {
                 ProgressView()
+                    .tint(.white)
                     .frame(maxWidth: .infinity)
                     .padding(.top, 110)
             } else if let errorMessage, detail == nil {
-                ContentUnavailableView("Failed to Load", systemImage: "exclamationmark.triangle", description: Text(errorMessage))
+                ContentUnavailableView("Không thể tải danh sách", systemImage: "exclamationmark.triangle", description: Text(errorMessage))
                     .padding(.top, 60)
             } else if let detail {
                 VStack(spacing: 18) {
-                    // Apple Music Album / Playlist Hero Header
                     VStack(spacing: 12) {
-                        ArtworkImage(url: detail.highResArtworkURL ?? detail.thumbnailURL, size: 248, cornerRadius: 12)
-                            .shadow(color: .black.opacity(0.24), radius: 18, y: 10)
+                        ArtworkImage(url: detail.highResArtworkURL ?? detail.thumbnailURL, size: 244, cornerRadius: 14)
+                            .shadow(color: .black.opacity(0.35), radius: 20, y: 12)
 
                         VStack(spacing: 4) {
                             Text(detail.title)
                                 .font(.title2.bold())
+                                .foregroundStyle(.white)
                                 .multilineTextAlignment(.center)
                                 .padding(.horizontal)
 
                             if !detail.subtitle.isEmpty {
                                 Text(detail.subtitle)
-                                    .font(.headline.weight(.regular))
-                                    .foregroundStyle(Color.accentColor)
+                                    .font(.subheadline.weight(.medium))
+                                    .foregroundStyle(settings.accentColor)
                                     .multilineTextAlignment(.center)
                                     .padding(.horizontal)
                             }
                         }
 
                         if !detail.tracks.isEmpty {
-                            // Iconic Apple Music side-by-side Play & Shuffle buttons
-                            HStack(spacing: 14) {
+                            HStack(spacing: 12) {
                                 Button {
                                     player.playQueue(detail.tracks, startAt: 0, shuffle: false)
                                 } label: {
-                                    Label("Play", systemImage: "play.fill")
+                                    Label("Phát", systemImage: "play.fill")
                                         .font(.headline)
-                                        .foregroundStyle(Color.accentColor)
+                                        .foregroundStyle(.black)
                                         .frame(maxWidth: .infinity)
                                         .padding(.vertical, 13)
-                                        .background(Color.accentColor.opacity(0.14), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                        .background(.white, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                                 }
                                 .buttonStyle(.plain)
 
                                 Button {
                                     player.playQueue(detail.tracks, startAt: 0, shuffle: true)
                                 } label: {
-                                    Label("Shuffle", systemImage: "shuffle")
+                                    Label("Trộn bài", systemImage: "shuffle")
                                         .font(.headline)
-                                        .foregroundStyle(Color.accentColor)
+                                        .foregroundStyle(.white)
                                         .frame(maxWidth: .infinity)
                                         .padding(.vertical, 13)
-                                        .background(Color.accentColor.opacity(0.14), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                        .background(.white.opacity(0.16), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                                 }
                                 .buttonStyle(.plain)
                             }
@@ -76,23 +77,21 @@ struct CollectionDetailView: View {
                         if let desc = detail.description, !desc.isEmpty {
                             Text(desc)
                                 .font(.footnote)
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(.white.opacity(0.72))
                                 .lineLimit(3)
-                                .multilineTextAlignment(.leading)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .padding(.horizontal)
                         }
                     }
-                    .padding(.top, 4)
+                    .padding(.top, 6)
 
-                    // Track list with hairline separators (numbered for albums like Apple Music)
                     LazyVStack(spacing: 0) {
-                        Divider().padding(.leading, isAlbum ? 36 : 60)
+                        Divider().background(.white.opacity(0.12)).padding(.leading, isAlbum ? 36 : 60)
                         ForEach(Array(detail.tracks.enumerated()), id: \.element.id) { index, track in
                             TrackRowView(track: track, trackNumber: isAlbum ? index + 1 : nil) {
                                 player.playQueue(detail.tracks, startAt: index)
                             }
-                            Divider().padding(.leading, isAlbum ? 36 : 60)
+                            Divider().background(.white.opacity(0.12)).padding(.leading, isAlbum ? 36 : 60)
                         }
                     }
                     .padding(.horizontal)
@@ -100,17 +99,17 @@ struct CollectionDetailView: View {
                     if !detail.tracks.isEmpty {
                         let totalSeconds = detail.tracks.compactMap(\.durationSeconds).reduce(0, +)
                         let mins = max(1, totalSeconds / 60)
-                        Text("\(detail.tracks.count) songs\(totalSeconds > 0 ? ", \(mins) minutes" : "")")
+                        Text("\(detail.tracks.count) bài hát\(totalSeconds > 0 ? " • \(mins) phút" : "")")
                             .font(.footnote)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(.white.opacity(0.55))
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(.horizontal)
-                            .padding(.top, 2)
                     }
                 }
                 .padding(.bottom, 28)
             }
         }
+        .aeriBackdrop()
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             if let detail, !detail.tracks.isEmpty {
@@ -123,7 +122,7 @@ struct CollectionDetailView: View {
                         }
                     } label: {
                         Image(systemName: "arrow.down.circle.fill")
-                            .foregroundStyle(Color.accentColor)
+                            .foregroundStyle(.white)
                     }
                 }
             }
@@ -147,6 +146,7 @@ struct CollectionDetailView: View {
 
 struct ArtistDetailView: View {
     @Environment(AudioPlayerManager.self) private var player
+    @Environment(SettingsStore.self) private var settings
 
     let id: String
 
@@ -158,14 +158,14 @@ struct ArtistDetailView: View {
         ScrollView {
             if isLoading && artist == nil {
                 ProgressView()
+                    .tint(.white)
                     .frame(maxWidth: .infinity)
                     .padding(.top, 110)
             } else if let errorMessage, artist == nil {
-                ContentUnavailableView("Failed to Load Artist", systemImage: "person.slash", description: Text(errorMessage))
+                ContentUnavailableView("Không thể tải Nghệ sĩ", systemImage: "person.slash", description: Text(errorMessage))
                     .padding(.top, 60)
             } else if let artist {
-                VStack(alignment: .leading, spacing: 26) {
-                    // Apple Music full-width editorial artist banner with bottom name + pink-red play circle
+                VStack(alignment: .leading, spacing: 24) {
                     ZStack(alignment: .bottom) {
                         AsyncImage(url: artist.highResArtworkURL ?? artist.thumbnailURL) { phase in
                             switch phase {
@@ -175,18 +175,18 @@ struct ArtistDetailView: View {
                                     .scaledToFill()
                             default:
                                 LinearGradient(
-                                    colors: [Color.accentColor.opacity(0.6), Color.black],
+                                    colors: [settings.accentColor.opacity(0.6), .black],
                                     startPoint: .top,
                                     endPoint: .bottom
                                 )
                             }
                         }
                         .frame(maxWidth: .infinity)
-                        .frame(height: 310)
+                        .frame(height: 300)
                         .clipped()
 
                         LinearGradient(
-                            colors: [.clear, .black.opacity(0.3), .black.opacity(0.85)],
+                            colors: [.clear, .black.opacity(0.32), .black.opacity(0.88)],
                             startPoint: .center,
                             endPoint: .bottom
                         )
@@ -211,7 +211,7 @@ struct ArtistDetailView: View {
                                         .font(.title3.bold())
                                         .foregroundStyle(.white)
                                         .frame(width: 48, height: 48)
-                                        .background(Color.accentColor, in: Circle())
+                                        .background(settings.accentColor, in: Circle())
                                         .shadow(color: .black.opacity(0.35), radius: 8, y: 4)
                                 }
                                 .buttonStyle(.plain)
@@ -222,8 +222,9 @@ struct ArtistDetailView: View {
 
                     if !artist.topSongs.isEmpty {
                         VStack(alignment: .leading, spacing: 8) {
-                            Text("Top Songs")
-                                .font(.title2.bold())
+                            Text("Bài hát nổi bật")
+                                .font(.title3.bold())
+                                .foregroundStyle(.white)
                                 .padding(.horizontal)
 
                             VStack(spacing: 0) {
@@ -232,7 +233,7 @@ struct ArtistDetailView: View {
                                         player.playQueue(artist.topSongs, startAt: idx)
                                     }
                                     if idx < artist.topSongs.count - 1 {
-                                        Divider().padding(.leading, 60)
+                                        Divider().background(.white.opacity(0.1)).padding(.leading, 60)
                                     }
                                 }
                             }
@@ -243,14 +244,15 @@ struct ArtistDetailView: View {
                     ForEach(artist.shelves) { shelf in
                         VStack(alignment: .leading, spacing: 12) {
                             Text(shelf.title)
-                                .font(.title2.bold())
+                                .font(.title3.bold())
+                                .foregroundStyle(.white)
                                 .padding(.horizontal)
 
                             ScrollView(.horizontal, showsIndicators: false) {
                                 LazyHStack(alignment: .top, spacing: 12) {
                                     ForEach(shelf.cards) { card in
                                         NavigationLink(value: card.target) {
-                                            MediaCardTile(card: card, width: 156)
+                                            MediaCardTile(card: card, width: 146)
                                         }
                                         .buttonStyle(.plain)
                                     }
@@ -262,11 +264,12 @@ struct ArtistDetailView: View {
 
                     if let desc = artist.description, !desc.isEmpty {
                         VStack(alignment: .leading, spacing: 8) {
-                            Text("About \(artist.name)")
+                            Text("Giới thiệu")
                                 .font(.title3.bold())
+                                .foregroundStyle(.white)
                             Text(desc)
                                 .font(.subheadline)
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(.white.opacity(0.72))
                                 .lineLimit(6)
                         }
                         .padding(.horizontal)
@@ -275,12 +278,89 @@ struct ArtistDetailView: View {
                 .padding(.bottom, 28)
             }
         }
+        .aeriBackdrop()
         .navigationBarTitleDisplayMode(.inline)
         .task {
             isLoading = true
             errorMessage = nil
             do {
                 artist = try await InnerTubeClient.shared.fetchArtist(id: id)
+            } catch {
+                errorMessage = error.localizedDescription
+            }
+            isLoading = false
+        }
+    }
+}
+
+/// Destination for tapping any Mood / Genre colored stripe card in "Khám phá".
+struct MoodDetailView: View {
+    @Environment(AudioPlayerManager.self) private var player
+
+    let title: String
+    let params: String
+
+    @State private var detail: MoodCategoryDetail?
+    @State private var isLoading = true
+    @State private var errorMessage: String?
+
+    var body: some View {
+        ScrollView {
+            if isLoading && detail == nil {
+                ProgressView()
+                    .tint(.white)
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, 110)
+            } else if let errorMessage, detail == nil {
+                ContentUnavailableView("Không thể tải chủ đề", systemImage: "music.note.list", description: Text(errorMessage))
+                    .padding(.top, 60)
+            } else if let detail {
+                LazyVStack(alignment: .leading, spacing: 24) {
+                    ForEach(detail.shelves) { shelf in
+                        VStack(alignment: .leading, spacing: 12) {
+                            Text(shelf.title)
+                                .font(.title3.bold())
+                                .foregroundStyle(.white)
+                                .padding(.horizontal)
+
+                            if !shelf.cards.isEmpty {
+                                ScrollView(.horizontal, showsIndicators: false) {
+                                    LazyHStack(alignment: .top, spacing: 14) {
+                                        ForEach(shelf.cards) { card in
+                                            switch card.target {
+                                            case let .song(track):
+                                                Button { player.play(track: track) } label: {
+                                                    MediaCardTile(card: card, width: 146)
+                                                }
+                                                .buttonStyle(.plain)
+                                            case .album, .playlist, .artist, .mood:
+                                                NavigationLink(value: card.target) {
+                                                    MediaCardTile(card: card, width: 146)
+                                                }
+                                                .buttonStyle(.plain)
+                                            }
+                                        }
+                                    }
+                                    .padding(.horizontal)
+                                }
+                            }
+
+                            if !shelf.tracks.isEmpty {
+                                HorizontalTrackColumns(tracks: shelf.tracks)
+                            }
+                        }
+                    }
+                }
+                .padding(.vertical, 12)
+            }
+        }
+        .aeriBackdrop()
+        .navigationTitle(detail?.title ?? title)
+        .task {
+            isLoading = true
+            errorMessage = nil
+            do {
+                detail = try await InnerTubeClient.shared.fetchMoodDetail(params: params, fallbackTitle: title)
             } catch {
                 errorMessage = error.localizedDescription
             }

@@ -9,11 +9,11 @@ struct GoogleLoginView: View {
         NavigationStack {
             GoogleLoginWebView(onCookieCaptured: onComplete)
                 .ignoresSafeArea(edges: .bottom)
-                .navigationTitle("Sign in to YouTube Music")
+                .navigationTitle("Đăng nhập YouTube Music")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .topBarLeading) {
-                        Button("Cancel") { dismiss() }
+                        Button("Hủy") { dismiss() }
                     }
                 }
         }

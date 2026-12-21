@@ -50,6 +50,11 @@ actor InnerTubeClient {
     private let http: URLSession
     private var webConfig: WebConfig?
     private var session: GoogleSession?
+    private var contentLocale: ContentLocale = .vietnam
+
+    func setContentLocale(_ locale: ContentLocale) {
+        contentLocale = locale
+    }
 
     init(http: URLSession? = nil) {
         if let http {
@@ -187,9 +192,8 @@ actor InnerTubeClient {
             throw InnerTubeError.invalidURL
         }
 
-        let locale = Locale.current
-        let hl = locale.language.languageCode?.identifier ?? "en"
-        let gl = locale.region?.identifier ?? "US"
+        let hl = contentLocale.hl
+        let gl = contentLocale.gl
         let tz = TimeZone.current
 
         var payload = body
@@ -504,6 +508,96 @@ actor InnerTubeClient {
         return Self.parseHome(json)
     }
 
+    /// Charts for the selected country (`FEmusic_charts`), mirroring `ytm-rs/src/ytm.rs:charts`.
+    func fetchCharts() async throws -> ChartsResult {
+        let body: [String: Any] = [
+            "browseId": "FEmusic_charts",
+            "params": "sgYPRkVtdXNpY19leHBsb3Jl",
+            "formData": ["selectedValues": [contentLocale.gl]]
+        ]
+        let json = try await callWebRemix(endpoint: "browse", body: body, authenticated: false)
+        let sections = json
+            .dict("contents")?
+            .dict("singleColumnBrowseResultsRenderer")?
+            .array("tabs")
+            .first?
+            .dict("tabRenderer")?
+            .dict("content")?
+            .dict("sectionListRenderer")?
+            .array("contents") ?? []
+
+        var playlists: [MediaCard] = []
+        var topTracks: [Track] = []
+        for section in sections {
+            for entry in section.dict("musicCarouselShelfRenderer")?.array("contents") ?? [] {
+                if let twoRow = entry.dict("musicTwoRowItemRenderer"),
+                   let card = Self.parseTwoRowCard(twoRow) {
+                    if case .playlist = card.target {
+                        playlists.append(card)
+                    }
+                } else if let track = Self.parseListItemTrack(entry), topTracks.count < 50 {
+                    topTracks.append(track)
+                }
+            }
+        }
+        return ChartsResult(playlists: playlists, topTracks: topTracks)
+    }
+
+    /// Moods & genres with their YouTube stripe colors (`FEmusic_moods_and_genres`).
+    func fetchMoodGroups() async throws -> [MoodGroup] {
+        let json = try await callWebRemix(endpoint: "browse", body: ["browseId": "FEmusic_moods_and_genres"], authenticated: true)
+        let sections = json
+            .dict("contents")?
+            .dict("singleColumnBrowseResultsRenderer")?
+            .array("tabs")
+            .first?
+            .dict("tabRenderer")?
+            .dict("content")?
+            .dict("sectionListRenderer")?
+            .array("contents") ?? []
+
+        return sections.compactMap { section in
+            guard let grid = section.dict("gridRenderer"),
+                  let title = Self.runsText(grid.dict("header")?.dict("gridHeaderRenderer")?.dict("title")) else {
+                return nil
+            }
+            let moods: [MoodItem] = grid.array("items").compactMap { item in
+                guard let btn = item.dict("musicNavigationButtonRenderer"),
+                      let label = Self.runsText(btn.dict("buttonText")),
+                      let params = btn.dict("clickCommand")?.dict("browseEndpoint")?.string("params") else {
+                    return nil
+                }
+                let rawColor = (btn.dict("solid")?["leftStripeColor"] as? NSNumber)?.uint32Value ?? 0
+                return MoodItem(title: label, params: params, stripeARGB: rawColor)
+            }
+            return moods.isEmpty ? nil : MoodGroup(title: title, moods: moods)
+        }
+    }
+
+    func fetchMoodDetail(params: String, fallbackTitle: String) async throws -> MoodCategoryDetail {
+        let json = try await callWebRemix(
+            endpoint: "browse",
+            body: ["browseId": "FEmusic_moods_and_genres_category", "params": params],
+            authenticated: true
+        )
+        let title = Self.runsText(json.dict("header")?.dict("musicHeaderRenderer")?.dict("title")) ?? fallbackTitle
+        let sections = json
+            .dict("contents")?
+            .dict("singleColumnBrowseResultsRenderer")?
+            .array("tabs")
+            .first?
+            .dict("tabRenderer")?
+            .dict("content")?
+            .dict("sectionListRenderer")?
+            .array("contents") ?? []
+        return MoodCategoryDetail(title: title, shelves: Self.parseShelves(sections))
+    }
+
+    func fetchNewAlbums() async throws -> [MediaCard] {
+        let json = try await callWebRemix(endpoint: "browse", body: ["browseId": "FEmusic_new_releases_albums"], authenticated: true)
+        return Self.parseGridCards(in: json)
+    }
+
     static func parseHome(_ json: [String: Any]) -> HomeFeed {
         let sectionList = json
             .dict("contents")?
@@ -710,6 +804,12 @@ actor InnerTubeClient {
     func setLike(videoId: String, liked: Bool) async throws {
         guard session != nil else { throw InnerTubeError.signInRequired }
         let endpoint = liked ? "like/like" : "like/removelike"
+        _ = try await callWebRemix(endpoint: endpoint, body: ["target": ["videoId": videoId]], authenticated: true)
+    }
+
+    func setDislike(videoId: String, disliked: Bool) async throws {
+        guard session != nil else { throw InnerTubeError.signInRequired }
+        let endpoint = disliked ? "like/dislike" : "like/removelike"
         _ = try await callWebRemix(endpoint: endpoint, body: ["target": ["videoId": videoId]], authenticated: true)
     }
 

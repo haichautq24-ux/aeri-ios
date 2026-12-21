@@ -2,39 +2,40 @@ import SwiftUI
 
 struct RootTabView: View {
     @Environment(AudioPlayerManager.self) private var player
+    @Environment(SettingsStore.self) private var settings
     @State private var showNowPlaying = false
 
     var body: some View {
         TabView {
-            Tab("Home", systemImage: "house.fill") {
+            Tab("Trang chủ", systemImage: "house.fill") {
                 NavigationStack {
                     HomeView()
                         .withBrowseDestinations()
                 }
             }
 
-            Tab("New", systemImage: "square.grid.2x2.fill") {
+            Tab("Khám phá", systemImage: "safari.fill") {
                 NavigationStack {
                     NewExploreView()
                         .withBrowseDestinations()
                 }
             }
 
-            Tab("Library", systemImage: "square.stack.fill") {
+            Tab("Thư viện", systemImage: "music.note.list") {
                 NavigationStack {
                     LibraryView()
                         .withBrowseDestinations()
                 }
             }
 
-            Tab("Search", systemImage: "magnifyingglass", role: .search) {
+            Tab("Tìm kiếm", systemImage: "magnifyingglass", role: .search) {
                 NavigationStack {
                     SearchView()
                         .withBrowseDestinations()
                 }
             }
         }
-        .tint(Color.accentColor)
+        .tint(settings.accentColor)
         .tabBarMinimizeBehavior(.onScrollDown)
         .tabViewBottomAccessory {
             MiniPlayerView(showNowPlaying: $showNowPlaying)
