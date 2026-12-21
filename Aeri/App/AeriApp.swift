@@ -59,7 +59,8 @@ final class SessionStore {
                 likedTracks: remoteLiked
             )
             importedHistoryCount = remoteHistory.count
-            RecommendationEngine.shared.refreshIfNeeded(force: true)
+            // Populate recommendations only if this launch has none yet; otherwise keep them stable until next reopen
+            RecommendationEngine.shared.loadForAppLaunchIfNeeded(allowIfEmpty: true)
         }
         syncRevision += 1
     }
@@ -93,6 +94,7 @@ struct AeriApp: App {
                 .tint(settings.accentColor)
                 .preferredColorScheme(.dark)
                 .task {
+                    recommendations.loadForAppLaunchIfNeeded()
                     if sessionStore.isSignedIn {
                         await sessionStore.syncAccountData()
                     }

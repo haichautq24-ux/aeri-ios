@@ -102,18 +102,14 @@ struct HomeView: View {
             }
         }
         .refreshable {
-            recommendations.refreshIfNeeded(force: true)
             await loadHome(params: selectedParams)
         }
         .task(id: settings.contentLocale) {
-            recommendations.refreshIfNeeded()
+            recommendations.loadForAppLaunchIfNeeded()
             await loadHome(params: selectedParams)
         }
-        .onChange(of: history.historyVersion) { _, _ in
-            recommendations.refreshIfNeeded()
-        }
         .onChange(of: sessionStore.syncRevision) { _, _ in
-            recommendations.refreshIfNeeded(force: true)
+            recommendations.loadForAppLaunchIfNeeded(allowIfEmpty: true)
             Task { await loadHome(params: selectedParams) }
         }
     }
@@ -202,7 +198,7 @@ struct HomeView: View {
                         Text("Mix dành riêng cho bạn")
                             .font(.title3.bold())
                             .foregroundStyle(.white)
-                        Text("Tự động tạo theo các thể loại bạn đã nghe")
+                        Text("Tự động cập nhật mới mỗi lần mở lại ứng dụng")
                             .font(.caption)
                             .foregroundStyle(.white.opacity(0.62))
                     }

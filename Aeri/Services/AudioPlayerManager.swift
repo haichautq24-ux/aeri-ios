@@ -50,11 +50,14 @@ final class AudioPlayerManager {
     private var sleepTimerTask: Task<Void, Never>?
     private var currentArtwork: MPMediaItemArtwork?
     private var didTriggerCrossfade = false
+    private var lastCheckpointDate: Date = .distantPast
+    private var pendingResumeOffset: Double = 0
 
     private struct SavedPlaybackState: Codable {
         let queue: [Track]
         let index: Int
         let position: Double
+        let duration: Double?
     }
 
     init() {
@@ -62,12 +65,20 @@ final class AudioPlayerManager {
         configureRemoteCommands()
         installTimeObserver()
         observeInterruptions()
+        observeAppLifecycle()
         restoreSavedPlaybackIfEnabled()
     }
 
     // MARK: - Playback Controls
 
     func play(track: Track, inQueue tracks: [Track]? = nil) {
+        if player.currentItem == nil, currentTrack?.id == track.id, pendingResumeOffset > 0.2 {
+            let resume = pendingResumeOffset
+            pendingResumeOffset = 0
+            startCurrentTrack(resumeAt: resume)
+            return
+        }
+        pendingResumeOffset = 0
         let settings = SettingsStore.shared
         if let tracks, !tracks.isEmpty {
             let filtered = settings.hideExplicit ? tracks.filter { !$0.isExplicit || $0.id == track.id } : tracks
@@ -152,16 +163,21 @@ final class AudioPlayerManager {
         if isPlaying {
             player.pause()
             isPlaying = false
+            let exact = livePlaybackTime()
+            if exact > 0 { currentTime = exact }
+            persistPlaybackState(forceSync: true)
         } else {
             if player.currentItem == nil {
-                startCurrentTrack(resumeAt: currentTime)
+                let resumePosition = max(pendingResumeOffset, currentTime)
+                pendingResumeOffset = 0
+                startCurrentTrack(resumeAt: resumePosition)
                 return
             }
             try? AVAudioSession.sharedInstance().setActive(true)
             player.playImmediately(atRate: Float(SettingsStore.shared.playbackSpeed))
             isPlaying = true
+            persistPlaybackState()
         }
-        persistPlaybackState()
         updateNowPlayingInfo()
     }
 
@@ -332,7 +348,9 @@ final class AudioPlayerManager {
 
         loadArtwork(for: track)
         loadLyrics(for: track)
-        ListeningHistoryStore.shared.recordPlay(track: track)
+        if startOffset < 0.2 {
+            ListeningHistoryStore.shared.recordPlay(track: track)
+        }
 
         playTask = Task { [weak self] in
             guard let self else { return }
@@ -355,9 +373,15 @@ final class AudioPlayerManager {
 
                 if Task.isCancelled { return }
                 self.attachItem(item)
-                if startOffset > 0 {
-                    await self.player.seek(to: CMTime(seconds: startOffset, preferredTimescale: 600))
+                if startOffset > 0.2 {
+                    // Wait for AVPlayerItem to become readyToPlay so HLS streams honor exact resume seek
+                    await self.waitUntilReady(item: item, timeoutSeconds: 6.0)
+                    if Task.isCancelled { return }
+                    let target = CMTime(seconds: startOffset, preferredTimescale: 600)
+                    await self.player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero)
+                    self.currentTime = startOffset
                 }
+                if Task.isCancelled { return }
                 try? AVAudioSession.sharedInstance().setActive(true)
                 self.player.volume = SettingsStore.shared.crossfadeEnabled ? 0.15 : 1.0
                 self.player.playImmediately(atRate: Float(SettingsStore.shared.playbackSpeed))
@@ -366,7 +390,7 @@ final class AudioPlayerManager {
                 }
                 self.isPlaying = true
                 self.isLoading = false
-                self.persistPlaybackState()
+                self.persistPlaybackState(forceSync: true)
                 self.updateNowPlayingInfo()
             } catch {
                 if Task.isCancelled { return }
@@ -479,15 +503,47 @@ final class AudioPlayerManager {
         }
     }
 
-    private func persistPlaybackState() {
+    private func waitUntilReady(item: AVPlayerItem, timeoutSeconds: Double) async {
+        if item.status == .readyToPlay || item.status == .failed {
+            return
+        }
+        let deadline = Date().addingTimeInterval(timeoutSeconds)
+        while item.status == .unknown && Date() < deadline && !Task.isCancelled {
+            try? await Task.sleep(for: .milliseconds(40))
+        }
+    }
+
+    func persistPlaybackState(forceSync: Bool = false) {
         guard SettingsStore.shared.resumeOnLaunch, !queue.isEmpty, currentIndex >= 0 else { return }
+        let livePos = (player.currentItem != nil) ? livePlaybackTime() : currentTime
+        let positionToSave = livePos.isFinite && livePos >= 0 ? livePos : currentTime
         let snapshot = SavedPlaybackState(
             queue: Array(queue.prefix(30)),
             index: min(currentIndex, max(0, min(queue.count, 30) - 1)),
-            position: currentTime
+            position: positionToSave,
+            duration: duration > 0 ? duration : nil
         )
         if let data = try? JSONEncoder().encode(snapshot) {
             UserDefaults.standard.set(data, forKey: "aeri.savedPlayback")
+            if forceSync {
+                UserDefaults.standard.synchronize()
+            }
+            lastCheckpointDate = Date()
+        }
+    }
+
+    private func observeAppLifecycle() {
+        let names: [Notification.Name] = [
+            UIApplication.willResignActiveNotification,
+            UIApplication.didEnterBackgroundNotification,
+            UIApplication.willTerminateNotification
+        ]
+        for name in names {
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.persistPlaybackState(forceSync: true)
+                }
+            }
         }
     }
 
@@ -500,10 +556,13 @@ final class AudioPlayerManager {
         }
         queue = saved.queue
         currentIndex = max(0, min(saved.index, saved.queue.count - 1))
-        currentTime = saved.position
+        currentTime = max(0, saved.position)
+        pendingResumeOffset = max(0, saved.position)
         if let track = currentTrack {
-            duration = Double(track.durationSeconds ?? 0)
+            duration = saved.duration ?? Double(track.durationSeconds ?? 0)
+            loadArtwork(for: track)
             loadLyrics(for: track)
+            updateNowPlayingInfo()
         }
     }
 
@@ -561,6 +620,11 @@ final class AudioPlayerManager {
                 }
                 if let itemDur = self.player.currentItem?.duration.seconds, itemDur.isFinite && itemDur > 0 {
                     self.duration = itemDur
+                }
+
+                // Periodically checkpoint exact timestamp every 2 s so sudden force-close preserves position
+                if self.isPlaying && Date().timeIntervalSince(self.lastCheckpointDate) >= 2.0 {
+                    self.persistPlaybackState()
                 }
 
                 // Crossfade fade-out approaching track end

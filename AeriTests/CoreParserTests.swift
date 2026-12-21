@@ -141,4 +141,24 @@ final class CoreParserTests: XCTestCase {
         let parsed = InnerTubeClient.parseSearchSuggestions(sample)
         XCTAssertEqual(parsed.queries, ["anh sai đường"])
     }
+
+    func testCrossPlaylistAllocationEliminatesOverlap() {
+        let sharedPool = (1...16).map { Track(id: "t\($0)", title: "Song \($0)") }
+        let c1 = RecommendationEngine.PlaylistCandidate(
+            id: "vpop", title: "V-Pop Mix", genre: .vpop,
+            seedLabel: "", fallbackSubtitle: "", pool: sharedPool
+        )
+        let c2 = RecommendationEngine.PlaylistCandidate(
+            id: "ballad", title: "Ballad Mix", genre: .ballad,
+            seedLabel: "", fallbackSubtitle: "", pool: sharedPool
+        )
+
+        let playlists = RecommendationEngine.allocateDistinctPlaylists(candidates: [c1, c2], targetCount: 8, minCount: 6)
+        XCTAssertEqual(playlists.count, 2)
+        let ids1 = Set(playlists[0].tracks.map(\.id))
+        let ids2 = Set(playlists[1].tracks.map(\.id))
+        XCTAssertEqual(ids1.count, 8)
+        XCTAssertEqual(ids2.count, 8)
+        XCTAssertTrue(ids1.isDisjoint(with: ids2), "Playlists should have zero overlap when enough distinct tracks exist")
+    }
 }

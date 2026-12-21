@@ -322,14 +322,9 @@ struct SettingsView: View {
                         )
                         LabeledContent("Bài hát trong lịch sử nghe", value: "\(history.entries.count)")
                         if !history.entries.isEmpty {
-                            Button("Làm mới đề xuất Trang chủ") {
-                                recommendations.refreshIfNeeded(force: true)
-                            }
-                            .foregroundStyle(settings.accentColor)
-
                             Button("Xóa lịch sử nghe", role: .destructive) {
                                 history.clearHistory()
-                                recommendations.refreshIfNeeded(force: true)
+                                recommendations.clearRecommendations()
                             }
                         }
                     }
