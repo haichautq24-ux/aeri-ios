@@ -537,7 +537,7 @@ struct DownloadedTrack: Identifiable, Codable, Hashable, Sendable {
 }
 
 enum AppThemeStyle: String, CaseIterable, Identifiable, Codable {
-    case aeriGlass = "Aeri Glass"
+    case aeriGlass = "LouisMeow Glass"
     case appleMusic = "Apple Music"
     case oledDark = "OLED Đen Tuyền"
 
@@ -545,9 +545,9 @@ enum AppThemeStyle: String, CaseIterable, Identifiable, Codable {
 }
 
 enum AccentPreset: String, CaseIterable, Identifiable, Codable {
-    case cover = "Theo bìa đĩa (Aeri)"
+    case cover = "Theo bìa đĩa"
     case applePink = "Hồng Apple Music"
-    case aeriCoral = "Đỏ Aeri"
+    case aeriCoral = "Đỏ San Hô"
     case oceanBlue = "Xanh Đại Dương"
     case violet = "Tím Neon"
     case emerald = "Xanh Ngọc"

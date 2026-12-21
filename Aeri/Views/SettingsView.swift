@@ -186,7 +186,7 @@ struct SettingsView: View {
                     Section("Lời bài hát") {
                         settingToggle(
                             title: "Làm mờ dòng không hát",
-                            subtitle: "Tạo chiều sâu tập trung vào câu đang hát giống Apple Music / Aeri.",
+                            subtitle: "Tạo chiều sâu tập trung vào câu đang hát giống Apple Music.",
                             isOn: $settings.blurInactiveLyrics
                         )
                         settingToggle(
