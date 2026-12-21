@@ -56,12 +56,12 @@ enum ArtProcessor {
         } / Float(max(px.count, 1))
 
         let liftedAccent = liftReadableAccent(palette.accent, colourfulness: palette.colourfulness)
-        let darkPrimary = makeDarkWash(palette.accent, targetMaxLuma: 68.0, colourfulness: palette.colourfulness)
-        let darkSecondary = makeDarkWash(palette.secondary, targetMaxLuma: 46.0, colourfulness: palette.colourfulness)
+        let richPrimary = makeDarkWash(palette.accent, targetMaxLuma: 102.0, colourfulness: palette.colourfulness)
+        let richSecondary = makeDarkWash(palette.secondary, targetMaxLuma: 76.0, colourfulness: palette.colourfulness)
 
         return ProcessedArt(
-            primaryColor: rgbColor(darkPrimary),
-            secondaryColor: rgbColor(darkSecondary),
+            primaryColor: rgbColor(richPrimary),
+            secondaryColor: rgbColor(richSecondary),
             accentColor: rgbColor(liftedAccent),
             brightness: brightness
         )
@@ -147,13 +147,13 @@ enum ArtProcessor {
         colourfulness: Float
     ) -> (Float, Float, Float) {
         guard colourfulness > 0.01 else {
-            return (34, 36, 42)
+            return (42, 46, 56)
         }
         let luma = max(0.299 * rgb.0 + 0.587 * rgb.1 + 0.114 * rgb.2, 1.0)
-        let scale = min(targetMaxLuma / luma, 0.58)
-        let r = min(max(rgb.0 * scale, 14), 125)
-        let g = min(max(rgb.1 * scale, 14), 125)
-        let b = min(max(rgb.2 * scale, 16), 135)
+        let scale = min(targetMaxLuma / luma, 0.78)
+        let r = min(max(rgb.0 * scale, 18), 165)
+        let g = min(max(rgb.1 * scale, 18), 165)
+        let b = min(max(rgb.2 * scale, 22), 178)
         return (r, g, b)
     }
 

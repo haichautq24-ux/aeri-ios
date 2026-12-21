@@ -73,7 +73,7 @@ struct LibraryView: View {
                     }
                 }
                 .padding(.horizontal, 14)
-                .background(.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .aeriLiquidGlass(in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                 .padding(.horizontal)
 
                 if !sessionStore.isSignedIn {

@@ -12,126 +12,145 @@ struct NowPlayingView: View {
     @Environment(SettingsStore.self) private var settings
     @Environment(\.dismiss) private var dismiss
 
+    var onNavigate: ((BrowseTarget) -> Void)? = nil
+
     @State private var mode: DisplayMode = .artwork
     @State private var showSettings = false
+    @State private var showCreditsSheet = false
+    @State private var trackCredits: TrackCreditsInfo?
+    @State private var isLoadingCredits = false
+    @State private var resolvingArtistName: String?
     @Namespace private var coverNamespace
 
     var body: some View {
-        ZStack {
-            AmbientBackdropView(isNowPlaying: true)
+        GeometryReader { geo in
+            let coverSize = min(geo.size.width - 48, geo.size.height * 0.40, 332)
+            let isCompactHeight = geo.size.height < 740
 
-            VStack(spacing: 0) {
-                topBar
-                    .padding(.top, 8)
-                    .padding(.bottom, mode == .artwork ? 12 : 10)
+            ZStack {
+                AmbientBackdropView(isNowPlaying: true)
 
-                if let track = player.currentTrack {
-                    if mode == .artwork {
-                        artworkModeBody(track)
-                    } else {
-                        compactHeaderRow(track)
-                            .padding(.bottom, 12)
+                VStack(spacing: 0) {
+                    grabberHeader
+                        .padding(.top, 10)
+                        .padding(.bottom, mode == .artwork ? (isCompactHeight ? 6 : 12) : 10)
 
-                        if mode == .lyrics {
-                            LyricsView()
-                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    if let track = player.currentTrack {
+                        if mode == .artwork {
+                            artworkModeBody(track, coverSize: coverSize)
                         } else {
-                            InlineQueueView()
-                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            compactHeaderRow(track)
+                                .padding(.bottom, 12)
+
+                            if mode == .lyrics {
+                                LyricsView()
+                                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            } else {
+                                InlineQueueView()
+                                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            }
                         }
+
+                        VStack(spacing: mode == .artwork ? (isCompactHeight ? 14 : 18) : 12) {
+                            if mode == .artwork {
+                                appleMusicMetaRow(track)
+                            }
+
+                            AppleMusicScrubber(
+                                currentTime: player.currentTime,
+                                duration: max(player.duration, 1),
+                                badgeText: statusBadge(for: track)
+                            ) { targetSeconds in
+                                player.seek(to: targetSeconds)
+                            }
+
+                            appleMusicTransportControls
+
+                            if mode == .artwork {
+                                volumeRow
+                            }
+
+                            bottomUtilityBar
+                        }
+                        .padding(.top, mode == .artwork ? (isCompactHeight ? 8 : 14) : 10)
                     }
-
-                    VStack(spacing: mode == .artwork ? 18 : 12) {
-                        if mode == .artwork {
-                            trackMetaRow(track)
-                        }
-
-                        AppleMusicScrubber(
-                            currentTime: player.currentTime,
-                            duration: max(player.duration, 1),
-                            badgeText: statusBadge(for: track)
-                        ) { targetSeconds in
-                            player.seek(to: targetSeconds)
-                        }
-
-                        transportControls
-
-                        if mode == .artwork {
-                            volumeRow
-                        }
-
-                        bottomUtilityBar
-                    }
-                    .padding(.top, mode == .artwork ? 12 : 10)
                 }
+                .padding(.horizontal, 24)
+                .padding(.bottom, max(14, geo.safeAreaInsets.bottom > 0 ? 10 : 18))
             }
-            .padding(.horizontal, 24)
-            .padding(.bottom, 16)
         }
         .preferredColorScheme(.dark)
+        .task(id: player.currentTrack?.id) {
+            await loadCreditsForCurrentTrack()
+        }
         .sheet(isPresented: $showSettings) {
             SettingsView()
         }
-    }
-
-    // MARK: - Top Bar (Matches Aeri screenshots: collapse chevron + grabber + ••• menu)
-
-    private var topBar: some View {
-        HStack {
-            Button {
-                dismiss()
-            } label: {
-                Image(systemName: "chevron.down")
-                    .font(.body.weight(.semibold))
-                    .foregroundStyle(.white.opacity(0.85))
-                    .frame(width: 34, height: 34)
-                    .background(.white.opacity(0.12), in: Circle())
-            }
-            .buttonStyle(.plain)
-
-            Spacer()
-
-            Capsule()
-                .fill(.white.opacity(0.32))
-                .frame(width: 38, height: 5)
-
-            Spacer()
-
+        .sheet(isPresented: $showCreditsSheet) {
             if let track = player.currentTrack {
-                moreMenuButton(track)
-            } else {
-                Color.clear.frame(width: 34, height: 34)
+                TrackCreditsSheetView(
+                    track: track,
+                    credits: trackCredits,
+                    isLoading: isLoadingCredits,
+                    resolvingArtistName: resolvingArtistName,
+                    onSelectArtist: { artist in
+                        Task { await navigateToArtist(artist) }
+                    },
+                    onSelectAlbum: { album in
+                        navigateAndDismiss(to: .album(id: album.id))
+                    }
+                )
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+                .presentationBackground(.ultraThinMaterial)
             }
         }
     }
 
-    // MARK: - Artwork Hero Mode (Portrait adaptation with YouTube-style Ambient Mode glow)
+    // MARK: - Top Grabber (Clean Apple Music Header)
 
-    private func artworkModeBody(_ track: Track) -> some View {
-        VStack(spacing: 12) {
+    private var grabberHeader: some View {
+        Button {
+            dismiss()
+        } label: {
+            Capsule()
+                .fill(.white.opacity(0.38))
+                .frame(width: 40, height: 5)
+                .padding(.vertical, 6)
+                .padding(.horizontal, 36)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: - Apple Music Hero Artwork + YouTube Ambient Mode Glow (Portrait-Fit)
+
+    private func artworkModeBody(_ track: Track, coverSize: CGFloat) -> some View {
+        VStack(spacing: 10) {
             Spacer(minLength: 4)
             ZStack {
                 if settings.ambientModeEnabled {
-                    ambientGlowHalo
+                    ambientGlowHalo(coverSize: coverSize)
                 }
 
                 CrossfadingCoverView(
                     url: track.highResArtworkURL ?? track.thumbnailURL,
-                    size: 306,
+                    size: coverSize,
                     cornerRadius: 14
                 )
                 .matchedGeometryEffect(id: "np-cover", in: coverNamespace)
-                .scaleEffect(player.isPlaying ? 1.0 : 0.88)
+                .scaleEffect(player.isPlaying ? 1.0 : 0.84)
                 .shadow(
-                    color: .black.opacity(player.isPlaying ? 0.55 : 0.25),
-                    radius: player.isPlaying ? 28 : 12,
-                    y: player.isPlaying ? 16 : 6
+                    color: .black.opacity(player.isPlaying ? 0.52 : 0.24),
+                    radius: player.isPlaying ? 30 : 12,
+                    y: player.isPlaying ? 18 : 6
                 )
                 .animation(
-                    settings.reduceAnimations ? nil : .spring(response: 0.48 / max(settings.animationSpeed, 0.25), dampingFraction: 0.76),
+                    settings.reduceAnimations ? nil : .spring(response: 0.46 / max(settings.animationSpeed, 0.25), dampingFraction: 0.76),
                     value: player.isPlaying
                 )
             }
+            .frame(maxWidth: .infinity)
 
             if let err = player.playbackError {
                 Text(err)
@@ -139,43 +158,44 @@ struct NowPlayingView: View {
                     .foregroundStyle(.white)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 6)
-                    .background(.red.opacity(0.7), in: Capsule())
+                    .background(.red.opacity(0.75), in: Capsule())
                     .lineLimit(2)
             }
             Spacer(minLength: 4)
         }
     }
 
-    /// YouTube-style Ambient Mode glow: a heavily blurred, color-boosted copy of the album cover
-    /// radiating softly outward from behind the artwork (static between song changes for 120fps efficiency).
+    /// YouTube-style Ambient Mode halo scaled proportionally to fit portrait phone screens cleanly.
     @ViewBuilder
-    private var ambientGlowHalo: some View {
-        let glowOpacity: Double = player.isPlaying ? 0.72 : 0.44
-        let glowScale: CGFloat = player.isPlaying ? 1.0 : 0.90
+    private func ambientGlowHalo(coverSize: CGFloat) -> some View {
+        let glowOpacity: Double = player.isPlaying ? 0.74 : 0.44
+        let glowScale: CGFloat = player.isPlaying ? 1.0 : 0.88
+        let imageFrame = coverSize * 1.12
+        let outerFrame = coverSize * 1.32
 
         Group {
             if let cover = player.currentCoverImage {
                 Image(uiImage: cover)
                     .resizable()
                     .scaledToFill()
-                    .frame(width: 348, height: 348)
+                    .frame(width: imageFrame, height: imageFrame)
                     .saturation(1.65)
                     .brightness(0.06)
-                    .blur(radius: 54)
+                    .blur(radius: 48)
                     .opacity(glowOpacity)
                     .mask(
                         RadialGradient(
                             stops: [
-                                .init(color: .white, location: 0.25),
-                                .init(color: .white.opacity(0.62), location: 0.58),
+                                .init(color: .white, location: 0.22),
+                                .init(color: .white.opacity(0.60), location: 0.58),
                                 .init(color: .clear, location: 1.0)
                             ],
                             center: .center,
-                            startRadius: 40,
-                            endRadius: 215
+                            startRadius: coverSize * 0.12,
+                            endRadius: outerFrame * 0.50
                         )
                     )
-                    .frame(width: 430, height: 430)
+                    .frame(width: outerFrame, height: outerFrame)
                     .id(player.artRevision)
                     .transition(.opacity)
             } else if let art = player.processedArt {
@@ -188,11 +208,11 @@ struct NowPlayingView: View {
                                 .clear
                             ],
                             center: .center,
-                            startRadius: 20,
-                            endRadius: 200
+                            startRadius: 16,
+                            endRadius: outerFrame * 0.48
                         )
                     )
-                    .frame(width: 400, height: 400)
+                    .frame(width: outerFrame, height: outerFrame)
             }
         }
         .scaleEffect(glowScale)
@@ -201,11 +221,11 @@ struct NowPlayingView: View {
         .animation(settings.reduceAnimations ? nil : .easeInOut(duration: 0.45), value: player.isPlaying)
     }
 
-    // MARK: - Compact Header (Lyrics & Queue modes)
+    // MARK: - Compact Header (Lyrics & Queue modes, Apple Music style)
 
     private func compactHeaderRow(_ track: Track) -> some View {
         HStack(spacing: 12) {
-            CrossfadingCoverView(url: track.highResArtworkURL ?? track.thumbnailURL, size: 50, cornerRadius: 8)
+            CrossfadingCoverView(url: track.highResArtworkURL ?? track.thumbnailURL, size: 52, cornerRadius: 8)
                 .matchedGeometryEffect(id: "np-cover", in: coverNamespace)
                 .shadow(color: .black.opacity(0.35), radius: 8, y: 4)
                 .onTapGesture {
@@ -219,66 +239,132 @@ struct NowPlayingView: View {
                     .font(.headline)
                     .foregroundStyle(.white)
                     .lineLimit(1)
-                Text(track.artistLine)
-                    .font(.subheadline)
-                    .foregroundStyle(.white.opacity(0.7))
-                    .lineLimit(1)
+
+                Button {
+                    showCreditsSheet = true
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(creditsSubtitle(for: track))
+                            .font(.subheadline)
+                            .foregroundStyle(.white.opacity(0.75))
+                            .lineLimit(1)
+                        Image(systemName: "chevron.right")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.white.opacity(0.55))
+                    }
+                }
+                .buttonStyle(.plain)
             }
 
             Spacer(minLength: 8)
-            likeDislikeButtons(track)
+            appleMusicActionButtons(track)
         }
     }
 
-    // MARK: - Track Title + Heart & Thumbs Down (Matches Aeri bottom bar)
+    // MARK: - Apple Music Title + Tappable Artist/Album Credits Link + Liquid Glass Buttons
 
-    private func trackMetaRow(_ track: Track) -> some View {
-        HStack(spacing: 10) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(track.title)
-                    .font(.title3.bold())
-                    .foregroundStyle(.white)
-                    .lineLimit(1)
-                Text(track.artistLine)
-                    .font(.subheadline)
-                    .foregroundStyle(.white.opacity(0.72))
-                    .lineLimit(1)
+    private func appleMusicMetaRow(_ track: Track) -> some View {
+        HStack(alignment: .center, spacing: 12) {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 6) {
+                    Text(track.title)
+                        .font(.title3.bold())
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                    if track.isExplicit {
+                        Text("E")
+                            .font(.system(size: 10, weight: .bold))
+                            .padding(.horizontal, 4.5)
+                            .padding(.vertical, 1.5)
+                            .background(.white.opacity(0.22), in: RoundedRectangle(cornerRadius: 3.5))
+                            .foregroundStyle(.white.opacity(0.88))
+                    }
+                }
+
+                // Tappable link to related people (artists/collaborators) & album
+                Button {
+                    showCreditsSheet = true
+                } label: {
+                    HStack(spacing: 5) {
+                        Text(creditsSubtitle(for: track))
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(.white.opacity(0.76))
+                            .lineLimit(1)
+                        Image(systemName: "chevron.right")
+                            .font(.caption2.weight(.bold))
+                            .foregroundStyle(.white.opacity(0.55))
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
             }
-            Spacer(minLength: 8)
-            likeDislikeButtons(track)
+
+            Spacer(minLength: 6)
+            appleMusicActionButtons(track)
         }
     }
 
-    private func likeDislikeButtons(_ track: Track) -> some View {
+    private func creditsSubtitle(for track: Track) -> String {
+        let artistsText: String = {
+            if let artists = trackCredits?.artists, !artists.isEmpty {
+                return artists.map(\.name).joined(separator: ", ")
+            }
+            return track.artistLine
+        }()
+        if let albumTitle = trackCredits?.album?.title ?? track.albumTitle,
+           !albumTitle.isEmpty,
+           albumTitle.lowercased() != track.title.lowercased() {
+            return "\(artistsText) — \(albumTitle)"
+        }
+        return artistsText
+    }
+
+    private func appleMusicActionButtons(_ track: Track) -> some View {
         let isLiked = player.likedTrackIds.contains(track.id)
-        let isDisliked = player.dislikedTrackIds.contains(track.id)
-        return HStack(spacing: 8) {
+        return HStack(spacing: 10) {
             Button {
                 Task { await player.toggleLike(track) }
             } label: {
                 Image(systemName: isLiked ? "heart.fill" : "heart")
                     .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(isLiked ? settings.accentColor : .white.opacity(0.88))
+                    .foregroundStyle(isLiked ? settings.accentColor : .white.opacity(0.92))
                     .frame(width: 34, height: 34)
-                    .background(.white.opacity(0.14), in: Circle())
+                    .aeriLiquidGlass(in: Circle(), tint: isLiked ? settings.accentColor.opacity(0.22) : nil, interactive: true)
             }
             .buttonStyle(.plain)
 
-            Button {
-                Task { await player.toggleDislike(track) }
-            } label: {
-                Image(systemName: isDisliked ? "hand.thumbsdown.fill" : "hand.thumbsdown")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(isDisliked ? .white : .white.opacity(0.75))
-                    .frame(width: 34, height: 34)
-                    .background(.white.opacity(0.14), in: Circle())
-            }
-            .buttonStyle(.plain)
+            moreMenuButton(track)
         }
     }
 
     private func moreMenuButton(_ track: Track) -> some View {
-        Menu {
+        let isDisliked = player.dislikedTrackIds.contains(track.id)
+        return Menu {
+            Button("Nghệ sĩ & Đĩa nhạc liên quan", systemImage: "person.2.wave.2") {
+                showCreditsSheet = true
+            }
+
+            if let firstArtist = (trackCredits?.artists ?? track.artists).first {
+                Button("Đi tới \(firstArtist.name)", systemImage: "music.mic") {
+                    Task { await navigateToArtist(firstArtist) }
+                }
+            }
+
+            if let album = trackCredits?.album {
+                Button("Đi tới đĩa nhạc: \(album.title)", systemImage: "square.stack") {
+                    navigateAndDismiss(to: .album(id: album.id))
+                }
+            }
+
+            Divider()
+
+            Button(
+                isDisliked ? "Bỏ không thích" : "Đề xuất ít bài giống vậy",
+                systemImage: isDisliked ? "hand.thumbsdown.fill" : "hand.thumbsdown"
+            ) {
+                Task { await player.toggleDislike(track) }
+            }
+
             if downloads.isDownloaded(track.id) {
                 Button("Xóa bản tải xuống", systemImage: "trash", role: .destructive) {
                     downloads.removeDownload(videoId: track.id)
@@ -288,6 +374,16 @@ struct NowPlayingView: View {
                     Task { await downloads.download(track: track) }
                 }
             }
+
+            Divider()
+
+            Button(
+                settings.ambientModeEnabled ? "Tắt chế độ xung quanh" : "Bật chế độ xung quanh",
+                systemImage: settings.ambientModeEnabled ? "sun.max.fill" : "sun.max"
+            ) {
+                settings.ambientModeEnabled.toggle()
+            }
+
             Menu("Hẹn giờ ngủ", systemImage: "moon.zzz") {
                 Button("Tắt hẹn giờ") { player.setSleepTimer(minutes: nil) }
                 Button("15 phút") { player.setSleepTimer(minutes: 15) }
@@ -295,35 +391,32 @@ struct NowPlayingView: View {
                 Button("45 phút") { player.setSleepTimer(minutes: 45) }
                 Button("60 phút") { player.setSleepTimer(minutes: 60) }
             }
-            Button(
-                settings.ambientModeEnabled ? "Tắt chế độ xung quanh" : "Bật chế độ xung quanh",
-                systemImage: settings.ambientModeEnabled ? "sun.max.fill" : "sun.max"
-            ) {
-                settings.ambientModeEnabled.toggle()
-            }
+
             Divider()
+
             Button("Cài đặt Aeri", systemImage: "gearshape") {
                 showSettings = true
             }
         } label: {
             Image(systemName: "ellipsis")
-                .font(.body.weight(.semibold))
-                .foregroundStyle(.white.opacity(0.88))
+                .font(.subheadline.weight(.bold))
+                .foregroundStyle(.white.opacity(0.92))
                 .frame(width: 34, height: 34)
-                .background(.white.opacity(0.12), in: Circle())
+                .aeriLiquidGlass(in: Circle(), interactive: true)
         }
     }
 
-    // MARK: - Transport Controls (Shuffle · Prev · White Circle Play/Pause · Next · Repeat)
+    // MARK: - Apple Music Transport Controls
 
-    private var transportControls: some View {
-        HStack(spacing: 24) {
+    private var appleMusicTransportControls: some View {
+        HStack(spacing: 16) {
             Button {
                 player.toggleShuffle()
             } label: {
                 Image(systemName: "shuffle")
                     .font(.body.weight(.semibold))
                     .foregroundStyle(player.isShuffled ? settings.accentColor : .white.opacity(0.72))
+                    .frame(width: 34, height: 34)
             }
             .buttonStyle(.plain)
 
@@ -332,39 +425,45 @@ struct NowPlayingView: View {
             Button {
                 player.previous()
             } label: {
-                Image(systemName: "backward.end.fill")
-                    .font(.title2.weight(.semibold))
+                Image(systemName: "backward.fill")
+                    .font(.system(size: 30, weight: .semibold))
                     .foregroundStyle(.white)
+                    .frame(width: 48, height: 48)
             }
             .buttonStyle(.plain)
+
+            Spacer(minLength: 4)
 
             Button {
                 player.togglePlayPause()
             } label: {
                 ZStack {
-                    Circle()
-                        .fill(.white)
-                        .frame(width: 62, height: 62)
-                        .shadow(color: .black.opacity(0.28), radius: 10, y: 4)
                     if player.isLoading {
                         ProgressView()
-                            .tint(.black)
+                            .tint(.white)
+                            .scaleEffect(1.15)
                     } else {
                         Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
-                            .font(.title2.bold())
-                            .foregroundStyle(.black)
+                            .font(.system(size: 40, weight: .bold))
+                            .foregroundStyle(.white)
                             .contentTransition(.symbolEffect(.replace))
+                            .offset(x: player.isPlaying ? 0 : 2)
                     }
                 }
+                .frame(width: 68, height: 68)
+                .aeriLiquidGlass(in: Circle(), interactive: true)
             }
             .buttonStyle(.plain)
+
+            Spacer(minLength: 4)
 
             Button {
                 player.next()
             } label: {
-                Image(systemName: "forward.end.fill")
-                    .font(.title2.weight(.semibold))
+                Image(systemName: "forward.fill")
+                    .font(.system(size: 30, weight: .semibold))
                     .foregroundStyle(.white)
+                    .frame(width: 48, height: 48)
             }
             .buttonStyle(.plain)
 
@@ -376,6 +475,7 @@ struct NowPlayingView: View {
                 Image(systemName: player.repeatMode.symbolName)
                     .font(.body.weight(.semibold))
                     .foregroundStyle(player.repeatMode == .off ? .white.opacity(0.72) : settings.accentColor)
+                    .frame(width: 34, height: 34)
             }
             .buttonStyle(.plain)
         }
@@ -394,7 +494,7 @@ struct NowPlayingView: View {
         }
     }
 
-    // MARK: - Bottom Utility Bar (Lyrics · AirPlay · Queue)
+    // MARK: - Apple Music Bottom Utility Bar (Lyrics · AirPlay · Queue)
 
     private var bottomUtilityBar: some View {
         HStack {
@@ -408,15 +508,18 @@ struct NowPlayingView: View {
                 Image(systemName: mode == .lyrics ? "quote.bubble.fill" : "quote.bubble")
                     .font(.title3.weight(.medium))
                     .foregroundStyle(mode == .lyrics ? .black : .white.opacity(0.84))
-                    .frame(width: 46, height: 34)
-                    .background(mode == .lyrics ? Color.white : Color.clear, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    .frame(width: 48, height: 36)
+                    .background(
+                        mode == .lyrics ? Color.white.opacity(0.92) : Color.clear,
+                        in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    )
             }
             .buttonStyle(.plain)
 
             Spacer()
 
             AirPlayButton(tintColor: UIColor.white.withAlphaComponent(0.84))
-                .frame(width: 46, height: 34)
+                .frame(width: 48, height: 36)
 
             Spacer()
 
@@ -428,12 +531,51 @@ struct NowPlayingView: View {
                 Image(systemName: "list.bullet")
                     .font(.title3.weight(.medium))
                     .foregroundStyle(mode == .queue ? .black : .white.opacity(0.84))
-                    .frame(width: 46, height: 34)
-                    .background(mode == .queue ? Color.white : Color.clear, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    .frame(width: 48, height: 36)
+                    .background(
+                        mode == .queue ? Color.white.opacity(0.92) : Color.clear,
+                        in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    )
             }
             .buttonStyle(.plain)
 
             Spacer()
+        }
+    }
+
+    // MARK: - Credits & Navigation Helpers
+
+    private func loadCreditsForCurrentTrack() async {
+        guard let track = player.currentTrack else {
+            trackCredits = nil
+            return
+        }
+        isLoadingCredits = true
+        let fetched = await InnerTubeClient.shared.fetchTrackCredits(for: track)
+        guard !Task.isCancelled, player.currentTrack?.id == track.id else { return }
+        trackCredits = fetched
+        isLoadingCredits = false
+    }
+
+    private func navigateToArtist(_ artist: ArtistLink) async {
+        if let browseId = artist.browseId, !browseId.isEmpty {
+            navigateAndDismiss(to: .artist(id: browseId))
+            return
+        }
+        resolvingArtistName = artist.name
+        let resolvedId = await InnerTubeClient.shared.resolveArtistBrowseId(named: artist.name)
+        resolvingArtistName = nil
+        if let resolvedId, !resolvedId.isEmpty {
+            navigateAndDismiss(to: .artist(id: resolvedId))
+        }
+    }
+
+    private func navigateAndDismiss(to target: BrowseTarget) {
+        showCreditsSheet = false
+        if let onNavigate {
+            onNavigate(target)
+        } else {
+            dismiss()
         }
     }
 
@@ -448,7 +590,218 @@ struct NowPlayingView: View {
     }
 }
 
-/// Thin translucent Apple Music / Aeri scrubber bar (thickens smoothly while dragging).
+// MARK: - Apple Music-Style Related Artists & Album Sheet
+
+private struct TrackCreditsSheetView: View {
+    @Environment(AudioPlayerManager.self) private var player
+    @Environment(SettingsStore.self) private var settings
+    @Environment(\.dismiss) private var dismiss
+
+    let track: Track
+    let credits: TrackCreditsInfo?
+    let isLoading: Bool
+    let resolvingArtistName: String?
+    let onSelectArtist: (ArtistLink) -> Void
+    let onSelectAlbum: (AlbumLink) -> Void
+
+    private var displayedArtists: [ArtistLink] {
+        let list = credits?.artists ?? track.artists
+        if !list.isEmpty { return list }
+        let fallback = track.artistLine
+        if !fallback.isEmpty && fallback != "Nghệ sĩ không rõ" {
+            return [ArtistLink(name: fallback, browseId: nil)]
+        }
+        return []
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 22) {
+                    // Track summary header
+                    HStack(spacing: 14) {
+                        ArtworkImage(url: track.highResArtworkURL ?? track.thumbnailURL, size: 64, cornerRadius: 10)
+                            .shadow(color: .black.opacity(0.3), radius: 8, y: 4)
+
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(track.title)
+                                .font(.headline)
+                                .foregroundStyle(.white)
+                                .lineLimit(2)
+                            HStack(spacing: 6) {
+                                Text(track.artistLine)
+                                    .font(.subheadline)
+                                    .foregroundStyle(.white.opacity(0.72))
+                                    .lineLimit(1)
+                                if let year = credits?.yearOrMeta {
+                                    Text("• \(year)")
+                                        .font(.caption)
+                                        .foregroundStyle(.white.opacity(0.55))
+                                }
+                            }
+                        }
+                        Spacer()
+                    }
+                    .padding(14)
+                    .aeriLiquidGlass(in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+
+                    // Related Artists / Collaborators section
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack {
+                            Text("Nghệ sĩ & Người liên quan")
+                                .font(.headline)
+                                .foregroundStyle(.white)
+                            Spacer()
+                            if isLoading {
+                                ProgressView()
+                                    .tint(.white)
+                                    .controlSize(.small)
+                            }
+                        }
+
+                        if displayedArtists.isEmpty {
+                            Text("Chưa có thông tin nghệ sĩ liên kết cho bài hát này.")
+                                .font(.subheadline)
+                                .foregroundStyle(.white.opacity(0.6))
+                                .padding(14)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .aeriLiquidGlass(in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        } else {
+                            VStack(spacing: 8) {
+                                ForEach(displayedArtists) { artist in
+                                    Button {
+                                        onSelectArtist(artist)
+                                    } label: {
+                                        HStack(spacing: 12) {
+                                            Image(systemName: "music.mic.circle.fill")
+                                                .font(.title2)
+                                                .foregroundStyle(settings.accentColor)
+                                                .frame(width: 40, height: 40)
+
+                                            VStack(alignment: .leading, spacing: 2) {
+                                                Text(artist.name)
+                                                    .font(.body.weight(.semibold))
+                                                    .foregroundStyle(.white)
+                                                    .lineLimit(1)
+                                                Text("Nghệ sĩ thực hiện • Xem trang nghệ sĩ")
+                                                    .font(.caption)
+                                                    .foregroundStyle(.white.opacity(0.62))
+                                            }
+
+                                            Spacer()
+
+                                            if resolvingArtistName == artist.name {
+                                                ProgressView()
+                                                    .tint(.white)
+                                                    .controlSize(.small)
+                                            } else {
+                                                Image(systemName: "chevron.right")
+                                                    .font(.caption.weight(.semibold))
+                                                    .foregroundStyle(.white.opacity(0.5))
+                                            }
+                                        }
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 10)
+                                        .contentShape(Rectangle())
+                                        .aeriLiquidGlass(in: RoundedRectangle(cornerRadius: 14, style: .continuous), interactive: true)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                        }
+                    }
+
+                    // Album containing the currently playing song
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("Đĩa nhạc (Album)")
+                            .font(.headline)
+                            .foregroundStyle(.white)
+
+                        if let album = credits?.album {
+                            Button {
+                                onSelectAlbum(album)
+                            } label: {
+                                HStack(spacing: 12) {
+                                    ArtworkImage(
+                                        url: album.highResArtworkURL ?? track.highResArtworkURL ?? track.thumbnailURL,
+                                        size: 54,
+                                        cornerRadius: 10
+                                    )
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text(album.title)
+                                            .font(.body.weight(.semibold))
+                                            .foregroundStyle(.white)
+                                            .lineLimit(2)
+                                        Text("Mở toàn bộ đĩa nhạc")
+                                            .font(.caption)
+                                            .foregroundStyle(settings.accentColor)
+                                    }
+                                    Spacer()
+                                    Image(systemName: "chevron.right")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(.white.opacity(0.5))
+                                }
+                                .padding(12)
+                                .contentShape(Rectangle())
+                                .aeriLiquidGlass(in: RoundedRectangle(cornerRadius: 16, style: .continuous), interactive: true)
+                            }
+                            .buttonStyle(.plain)
+                        } else if isLoading {
+                            HStack(spacing: 10) {
+                                ProgressView().tint(.white).controlSize(.small)
+                                Text("Đang tìm đĩa nhạc chứa bài hát này...")
+                                    .font(.subheadline)
+                                    .foregroundStyle(.white.opacity(0.68))
+                            }
+                            .padding(14)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .aeriLiquidGlass(in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        } else {
+                            Text("Bài hát phát hành dạng đĩa đơn hoặc chưa gắn với album công khai.")
+                                .font(.subheadline)
+                                .foregroundStyle(.white.opacity(0.6))
+                                .padding(14)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .aeriLiquidGlass(in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        }
+                    }
+
+                    // Playback technical badge info
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Thông tin phát")
+                            .font(.headline)
+                            .foregroundStyle(.white)
+                        HStack {
+                            Label(player.activeStreamBadge, systemImage: "waveform")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.white.opacity(0.82))
+                            Spacer()
+                            if let provider = player.currentLyrics?.providerName {
+                                Text("Lời: \(provider)")
+                                    .font(.caption)
+                                    .foregroundStyle(.white.opacity(0.62))
+                            }
+                        }
+                        .padding(14)
+                        .aeriLiquidGlass(in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    }
+                }
+                .padding(18)
+            }
+            .navigationTitle("Chi tiết bài hát")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Xong") { dismiss() }
+                        .fontWeight(.semibold)
+                }
+            }
+        }
+        .preferredColorScheme(.dark)
+    }
+}
+
+/// Thin translucent Apple Music scrubber bar (thickens smoothly while dragging).
 private struct AppleMusicScrubber: View {
     let currentTime: Double
     let duration: Double
@@ -476,7 +829,7 @@ private struct AppleMusicScrubber: View {
                     Capsule()
                         .fill(.white.opacity(0.24))
                     Capsule()
-                        .fill(.white.opacity(isDragging ? 1.0 : 0.90))
+                        .fill(.white.opacity(isDragging ? 1.0 : 0.92))
                         .frame(width: width * displayedProgress)
                 }
                 .frame(height: isDragging ? 9 : 5)
@@ -506,23 +859,23 @@ private struct AppleMusicScrubber: View {
             HStack {
                 Text(Track.formatTime(displayedTime))
                     .font(.caption2.monospacedDigit().weight(.medium))
-                    .foregroundStyle(.white.opacity(0.68))
+                    .foregroundStyle(.white.opacity(0.72))
 
                 Spacer()
 
                 Text(badgeText)
                     .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.78))
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 2.5)
-                    .background(.white.opacity(0.14), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                    .foregroundStyle(.white.opacity(0.84))
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .aeriLiquidGlass(in: Capsule())
 
                 Spacer()
 
                 let remaining = max(0, duration - displayedTime)
                 Text("-\(Track.formatTime(remaining))")
                     .font(.caption2.monospacedDigit().weight(.medium))
-                    .foregroundStyle(.white.opacity(0.68))
+                    .foregroundStyle(.white.opacity(0.72))
             }
         }
     }

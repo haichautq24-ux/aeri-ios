@@ -274,4 +274,80 @@ final class CoreParserTests: XCTestCase {
         XCTAssertEqual(unisonParsed?.syncKind, .line)
         XCTAssertEqual(unisonParsed?.lines.count, 2)
     }
+
+    func testParseTrackCreditsFromNextExtractsArtistsAlbumAndYear() {
+        let fallback = Track(id: "vid123", title: "Ai Là Người Thương Em?")
+        let sampleNext: [String: Any] = [
+            "contents": [
+                "singleColumnMusicWatchNextResultsRenderer": [
+                    "tabbedRenderer": [
+                        "watchNextTabbedResultsRenderer": [
+                            "tabs": [
+                                [
+                                    "tabRenderer": [
+                                        "content": [
+                                            "musicQueueRenderer": [
+                                                "content": [
+                                                    "playlistPanelRenderer": [
+                                                        "contents": [
+                                                            [
+                                                                "playlistPanelVideoRenderer": [
+                                                                    "videoId": "vid123",
+                                                                    "longBylineText": [
+                                                                        "runs": [
+                                                                            [
+                                                                                "text": "Quân A.P",
+                                                                                "navigationEndpoint": [
+                                                                                    "browseEndpoint": [
+                                                                                        "browseId": "UCquanap",
+                                                                                        "browseEndpointContextSupportedConfigs": [
+                                                                                            "browseEndpointContextMusicConfig": [
+                                                                                                "pageType": "MUSIC_PAGE_TYPE_ARTIST"
+                                                                                            ]
+                                                                                        ]
+                                                                                    ]
+                                                                                ]
+                                                                            ],
+                                                                            ["text": " • "],
+                                                                            [
+                                                                                "text": "Ai Là Người Thương Em (Single)",
+                                                                                "navigationEndpoint": [
+                                                                                    "browseEndpoint": [
+                                                                                        "browseId": "MPREb_album1",
+                                                                                        "browseEndpointContextSupportedConfigs": [
+                                                                                            "browseEndpointContextMusicConfig": [
+                                                                                                "pageType": "MUSIC_PAGE_TYPE_ALBUM"
+                                                                                            ]
+                                                                                        ]
+                                                                                    ]
+                                                                                ]
+                                                                            ],
+                                                                            ["text": " • "],
+                                                                            ["text": "2019"]
+                                                                        ]
+                                                                    ]
+                                                                ]
+                                                            ]
+                                                        ]
+                                                    ]
+                                                ]
+                                            ]
+                                        ]
+                                    ]
+                                ]
+                            ]
+                        ]
+                    ]
+                ]
+            ]
+        ]
+
+        let credits = InnerTubeClient.parseTrackCreditsFromNext(sampleNext, fallbackTrack: fallback)
+        XCTAssertEqual(credits.artists.count, 1)
+        XCTAssertEqual(credits.artists.first?.name, "Quân A.P")
+        XCTAssertEqual(credits.artists.first?.browseId, "UCquanap")
+        XCTAssertEqual(credits.album?.id, "MPREb_album1")
+        XCTAssertEqual(credits.album?.title, "Ai Là Người Thương Em (Single)")
+        XCTAssertEqual(credits.yearOrMeta, "2019")
+    }
 }

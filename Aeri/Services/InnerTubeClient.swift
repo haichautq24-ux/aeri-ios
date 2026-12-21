@@ -920,14 +920,22 @@ actor InnerTubeClient {
             guard let renderer = primary ?? item.dict("playlistPanelVideoRenderer"),
                   let id = renderer.string("videoId"),
                   let title = Self.runsText(renderer.dict("title")) else { return nil }
-            let byline = Self.runsText(renderer.dict("shortBylineText")) ?? Self.runsText(renderer.dict("longBylineText")) ?? ""
-            let artistName = byline.components(separatedBy: "•").first?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let longByline = renderer.dict("longBylineText")
+            let linkedArtists = Self.extractArtistLinks(from: longByline)
+            let albumLink = Self.extractAlbumLink(from: longByline)
+            let byline = Self.runsText(renderer.dict("shortBylineText")) ?? Self.runsText(longByline) ?? ""
+            let fallbackArtist = byline.components(separatedBy: "•").first?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let artists: [ArtistLink] = !linkedArtists.isEmpty
+                ? linkedArtists
+                : (fallbackArtist.isEmpty ? [] : [ArtistLink(name: fallbackArtist, browseId: nil)])
             let duration = Self.parseDuration(Self.runsText(renderer.dict("lengthText")))
             let thumb = Self.bestThumbnail(in: renderer.dict("thumbnail"))
             return Track(
                 id: id,
                 title: title,
-                artists: artistName.isEmpty ? [] : [ArtistLink(name: artistName, browseId: nil)],
+                artists: artists,
+                albumTitle: albumLink?.name,
+                albumId: albumLink?.browseId,
                 durationSeconds: duration,
                 thumbnailURL: thumb
             )
@@ -1014,6 +1022,156 @@ actor InnerTubeClient {
             }
         }
         return nil
+    }
+
+    /// Resolves full artists (with browseIds), album link, and metadata for the currently playing track
+    /// so NowPlayingView can open a rich Apple Music-style Credits & Navigation sheet.
+    func fetchTrackCredits(for track: Track) async -> TrackCreditsInfo {
+        var resolvedArtists = track.artists
+        var resolvedAlbum: AlbumLink? = {
+            if let aid = track.albumId, !aid.isEmpty, let atitle = track.albumTitle, !atitle.isEmpty {
+                return AlbumLink(id: aid, title: atitle, thumbnailURL: track.thumbnailURL)
+            }
+            return nil
+        }()
+        var yearMeta: String?
+
+        if let nextJson = try? await callWebRemix(
+            endpoint: "next",
+            body: ["videoId": track.id, "isAudioOnly": true],
+            authenticated: true
+        ) {
+            let parsed = Self.parseTrackCreditsFromNext(nextJson, fallbackTrack: track)
+            if !parsed.artists.isEmpty {
+                resolvedArtists = parsed.artists
+            }
+            if let album = parsed.album {
+                resolvedAlbum = album
+            }
+            yearMeta = parsed.yearOrMeta
+        }
+
+        // Enrich via Search when album link or any artist browseId is still missing
+        let missingArtistId = resolvedArtists.isEmpty || resolvedArtists.contains { $0.browseId == nil }
+        if missingArtistId || resolvedAlbum == nil {
+            let query = "\(track.title) \(track.artistLine)".trimmingCharacters(in: .whitespacesAndNewlines)
+            if let searchRes = try? await search(query: query) {
+                if let matched = searchRes.songs.first(where: { $0.id == track.id }) ?? searchRes.songs.first {
+                    if !matched.artists.isEmpty, matched.artists.contains(where: { $0.browseId != nil }) {
+                        resolvedArtists = Self.mergeArtistLinks(primary: resolvedArtists, supplemental: matched.artists)
+                    }
+                    if resolvedAlbum == nil,
+                       let aid = matched.albumId, !aid.isEmpty,
+                       let atitle = matched.albumTitle, !atitle.isEmpty {
+                        resolvedAlbum = AlbumLink(id: aid, title: atitle, thumbnailURL: matched.thumbnailURL ?? track.thumbnailURL)
+                    }
+                }
+                if resolvedAlbum == nil,
+                   let firstAlbumCard = searchRes.albums.first,
+                   case let .album(aid) = firstAlbumCard.target {
+                    resolvedAlbum = AlbumLink(id: aid, title: firstAlbumCard.title, thumbnailURL: firstAlbumCard.thumbnailURL ?? track.thumbnailURL)
+                }
+            }
+        }
+
+        return TrackCreditsInfo(
+            artists: resolvedArtists,
+            album: resolvedAlbum,
+            yearOrMeta: yearMeta,
+            contributors: []
+        )
+    }
+
+    /// Resolves an artist's YouTube Music browseId (`UC...`) by name when a track lacked a direct artist link.
+    func resolveArtistBrowseId(named name: String) async -> String? {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed != "Nghệ sĩ không rõ", trimmed != "Unknown Artist" else { return nil }
+        guard let res = try? await search(query: trimmed) else { return nil }
+        if let top = res.topResult, case let .artist(id) = top.target {
+            return id
+        }
+        if let first = res.artists.first, case let .artist(id) = first.target {
+            return id
+        }
+        return nil
+    }
+
+    static func parseTrackCreditsFromNext(_ json: [String: Any], fallbackTrack: Track) -> TrackCreditsInfo {
+        let items = json
+            .dict("contents")?
+            .dict("singleColumnMusicWatchNextResultsRenderer")?
+            .dict("tabbedRenderer")?
+            .dict("watchNextTabbedResultsRenderer")?
+            .array("tabs")
+            .first?
+            .dict("tabRenderer")?
+            .dict("content")?
+            .dict("musicQueueRenderer")?
+            .dict("content")?
+            .dict("playlistPanelRenderer")?
+            .array("contents") ?? []
+
+        let matchRenderer: [String: Any]? = items.compactMap { item in
+            item.dict("playlistPanelVideoWrapperRenderer")?
+                .dict("primaryRenderer")?
+                .dict("playlistPanelVideoRenderer")
+                ?? item.dict("playlistPanelVideoRenderer")
+        }.first(where: { $0.string("videoId") == fallbackTrack.id })
+            ?? items.first.flatMap {
+                $0.dict("playlistPanelVideoWrapperRenderer")?
+                    .dict("primaryRenderer")?
+                    .dict("playlistPanelVideoRenderer")
+                    ?? $0.dict("playlistPanelVideoRenderer")
+            }
+
+        guard let renderer = matchRenderer else {
+            return TrackCreditsInfo(artists: fallbackTrack.artists, album: nil, yearOrMeta: nil, contributors: [])
+        }
+
+        let longByline = renderer.dict("longBylineText")
+        let artists = extractArtistLinks(from: longByline)
+        let mergedArtists = mergeArtistLinks(primary: artists, supplemental: fallbackTrack.artists)
+
+        let thumb = bestThumbnail(in: renderer.dict("thumbnail")) ?? fallbackTrack.thumbnailURL
+        let albumFromByline: AlbumLink? = extractAlbumLink(from: longByline).flatMap { link in
+            guard let aid = link.browseId, !aid.isEmpty else { return nil }
+            return AlbumLink(id: aid, title: link.name, thumbnailURL: thumb)
+        }
+
+        // Extract 4-digit release year if present in longByline runs
+        var yearMeta: String?
+        for run in longByline?.array("runs") ?? [] {
+            if let text = run.string("text")?.trimmingCharacters(in: .whitespacesAndNewlines),
+               text.count == 4, Int(text) != nil, text.hasPrefix("19") || text.hasPrefix("20") {
+                yearMeta = text
+                break
+            }
+        }
+
+        return TrackCreditsInfo(
+            artists: mergedArtists,
+            album: albumFromByline,
+            yearOrMeta: yearMeta,
+            contributors: []
+        )
+    }
+
+    private static func mergeArtistLinks(primary: [ArtistLink], supplemental: [ArtistLink]) -> [ArtistLink] {
+        var out: [ArtistLink] = []
+        var seenNames = Set<String>()
+
+        for artist in primary + supplemental {
+            let key = artist.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard !key.isEmpty, key != "nghệ sĩ không rõ", key != "unknown artist" else { continue }
+            if let existingIdx = out.firstIndex(where: { $0.name.lowercased() == key }) {
+                if out[existingIdx].browseId == nil, let newId = artist.browseId {
+                    out[existingIdx] = ArtistLink(name: out[existingIdx].name, browseId: newId)
+                }
+            } else if seenNames.insert(key).inserted {
+                out.append(artist)
+            }
+        }
+        return out
     }
 
     func fetchYouTubePlainLyrics(videoId: String) async throws -> String? {

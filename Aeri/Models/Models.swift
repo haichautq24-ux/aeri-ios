@@ -7,6 +7,24 @@ struct ArtistLink: Identifiable, Hashable, Codable, Sendable {
     let browseId: String?
 }
 
+struct AlbumLink: Identifiable, Hashable, Codable, Sendable {
+    let id: String
+    let title: String
+    let thumbnailURL: URL?
+
+    var highResArtworkURL: URL? {
+        guard let thumbnailURL else { return nil }
+        return URL.sizedYouTubeThumbnail(thumbnailURL.absoluteString, size: 320)
+    }
+}
+
+struct TrackCreditsInfo: Sendable {
+    let artists: [ArtistLink]
+    let album: AlbumLink?
+    let yearOrMeta: String?
+    let contributors: [String]
+}
+
 struct Track: Identifiable, Hashable, Codable, Sendable {
     let id: String
     let title: String

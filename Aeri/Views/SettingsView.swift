@@ -225,8 +225,8 @@ struct SettingsView: View {
                         )
 
                         settingToggle(
-                            title: "Nền màu loang tối theo bài hát",
-                            subtitle: "Tự động đổi dải màu nền tối đồng màu với ảnh bìa bài đang phát (siêu mượt, tiết kiệm pin).",
+                            title: "Nền màu loang Liquid Glass theo bài hát",
+                            subtitle: "Màu loang toàn màn hình kết hợp kính mờ Liquid Glass đồng bộ với ảnh bìa bài đang phát.",
                             isOn: $settings.animatedAmbientBackground
                         )
 

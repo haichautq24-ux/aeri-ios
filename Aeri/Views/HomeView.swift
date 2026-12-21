@@ -34,8 +34,13 @@ struct HomeView: View {
                                         .padding(.vertical, 8)
                                         .foregroundStyle(chip.isSelected ? .black : .white)
                                         .background(
-                                            chip.isSelected ? Color.white : Color.white.opacity(0.13),
+                                            chip.isSelected ? Color.white : Color.clear,
                                             in: Capsule()
+                                        )
+                                        .aeriLiquidGlass(
+                                            in: Capsule(),
+                                            tint: chip.isSelected ? .white.opacity(0.85) : nil,
+                                            interactive: true
                                         )
                                 }
                                 .buttonStyle(.plain)
