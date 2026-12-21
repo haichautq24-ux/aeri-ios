@@ -5,6 +5,7 @@ struct HomeView: View {
     @Environment(SettingsStore.self) private var settings
     @Environment(ListeningHistoryStore.self) private var history
     @Environment(RecommendationEngine.self) private var recommendations
+    @Environment(SessionStore.self) private var sessionStore
 
     @State private var chips: [HomeChip] = []
     @State private var shelves: [MediaShelf] = []
@@ -110,6 +111,10 @@ struct HomeView: View {
         }
         .onChange(of: history.historyVersion) { _, _ in
             recommendations.refreshIfNeeded()
+        }
+        .onChange(of: sessionStore.syncRevision) { _, _ in
+            recommendations.refreshIfNeeded(force: true)
+            Task { await loadHome(params: selectedParams) }
         }
     }
 

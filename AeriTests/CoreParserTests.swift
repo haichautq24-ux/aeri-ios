@@ -112,4 +112,33 @@ final class CoreParserTests: XCTestCase {
         let deduped = RecommendationEngine.deduplicateTracks([balladTrack, personaTrack, balladTrack])
         XCTAssertEqual(deduped.count, 2)
     }
+
+    func testSynthesizeWordTimingsForLineSyncedLyrics() {
+        let line = LyricLine(startMs: 10_000, durationMs: 4000, text: "Anh sai đường em nhầm hướng")
+        let words = LyricsView.synthesizeWordTimings(for: line)
+        XCTAssertEqual(words.count, 6)
+        XCTAssertEqual(words.first?.startMs, 10_000)
+        XCTAssertTrue(words.first?.text.hasSuffix(" ") == true)
+        XCTAssertTrue(words.last?.text.hasSuffix(" ") == false)
+    }
+
+    func testParseSearchSuggestionsExtractsQueries() {
+        let sample: [String: Any] = [
+            "contents": [
+                [
+                    "searchSuggestionsSectionRenderer": [
+                        "contents": [
+                            [
+                                "searchSuggestionRenderer": [
+                                    "suggestion": ["runs": [["text": "anh sai đường"]]]
+                                ]
+                            ]
+                        ]
+                    ]
+                ]
+            ]
+        ]
+        let parsed = InnerTubeClient.parseSearchSuggestions(sample)
+        XCTAssertEqual(parsed.queries, ["anh sai đường"])
+    }
 }

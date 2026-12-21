@@ -249,6 +249,10 @@ final class AudioPlayerManager {
 
     // MARK: - Like / Dislike
 
+    func syncLikedTrackIds(_ ids: [String]) {
+        likedTrackIds.formUnion(ids)
+    }
+
     func toggleLike(_ track: Track) async {
         let willLike = !likedTrackIds.contains(track.id)
         if willLike {

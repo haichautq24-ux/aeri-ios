@@ -399,6 +399,15 @@ private final class TTMLParserDelegate: NSObject, XMLParserDelegate {
         if inSpan {
             spanText += string
         } else {
+            if string.contains(where: \.isWhitespace), let last = pWords.last, !last.text.hasSuffix(" ") {
+                pWords[pWords.count - 1] = LyricWord(
+                    id: last.id,
+                    startMs: last.startMs,
+                    durationMs: last.durationMs,
+                    text: last.text + " ",
+                    isBackground: last.isBackground
+                )
+            }
             pText += string
         }
     }

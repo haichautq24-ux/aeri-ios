@@ -703,6 +703,62 @@ actor InnerTubeClient {
         return result
     }
 
+    /// Live search suggestions while typing (`ytm-rs/src/ytm.rs:suggestions`):
+    /// returns query completions + direct playable song/artist/album hits.
+    func fetchSearchSuggestions(input: String) async throws -> (queries: [String], cards: [MediaCard]) {
+        let json = try await callWebRemix(
+            endpoint: "music/get_search_suggestions",
+            body: ["input": input],
+            authenticated: true
+        )
+        return Self.parseSearchSuggestions(json)
+    }
+
+    static func parseSearchSuggestions(_ json: [String: Any]) -> (queries: [String], cards: [MediaCard]) {
+        var items: [[String: Any]] = []
+        for section in json.array("contents") {
+            items.append(contentsOf: section.dict("searchSuggestionsSectionRenderer")?.array("contents") ?? [])
+            for child in section.dict("sectionListRenderer")?.array("contents") ?? [] {
+                items.append(contentsOf: child.dict("musicShelfRenderer")?.array("contents") ?? [])
+            }
+        }
+
+        var queries: [String] = []
+        var seenQueries = Set<String>()
+        var cards: [MediaCard] = []
+
+        for item in items {
+            if let past = item.dict("historySuggestionRenderer"),
+               let q = runsText(past.dict("suggestion")),
+               seenQueries.insert(q.lowercased()).inserted {
+                queries.append(q)
+                continue
+            }
+            if let sugg = item.dict("searchSuggestionRenderer"),
+               let q = runsText(sugg.dict("suggestion")),
+               seenQueries.insert(q.lowercased()).inserted {
+                queries.append(q)
+                continue
+            }
+            if item.dict("musicResponsiveListItemRenderer") != nil {
+                if let card = parseListItemCard(item) {
+                    cards.append(card)
+                } else if let track = parseListItemTrack(item) {
+                    let card = MediaCard(
+                        id: "sugg-song-\(track.id)",
+                        title: track.title,
+                        subtitle: track.artistLine,
+                        thumbnailURL: track.thumbnailURL,
+                        isRound: false,
+                        target: .song(track)
+                    )
+                    cards.append(card)
+                }
+            }
+        }
+        return (queries, cards)
+    }
+
     // MARK: - Collection (Album / Playlist / Liked Music)
 
     func fetchCollection(id: String, isAlbum: Bool) async throws -> CollectionDetail {
@@ -735,7 +791,38 @@ actor InnerTubeClient {
         }
         let name = Self.runsText(header.dict("accountName"))
         let thumb = Self.bestThumbnail(in: header.dict("accountPhoto"))
-        return (name, thumb)
+        let normalizedAvatar = thumb.flatMap { URL.sizedYouTubeThumbnail($0.absoluteString, size: 256) ?? $0 }
+        return (name, normalizedAvatar)
+    }
+
+    /// Fetches the signed-in Google account's YouTube Music listening history (`ytm-rs/src/ytm.rs:history`).
+    func fetchAccountHistory() async throws -> [Track] {
+        guard session != nil else { throw InnerTubeError.signInRequired }
+        let json = try await callWebRemix(
+            endpoint: "browse",
+            body: ["browseId": "FEmusic_history", "params": "oggECgIIAQ%3D%3D"],
+            authenticated: true
+        )
+        let sections = json
+            .dict("contents")?
+            .dict("singleColumnBrowseResultsRenderer")?
+            .array("tabs")
+            .first?
+            .dict("tabRenderer")?
+            .dict("content")?
+            .dict("sectionListRenderer")?
+            .array("contents") ?? []
+
+        var seen = Set<String>()
+        var tracks: [Track] = []
+        for section in sections {
+            for item in section.dict("musicShelfRenderer")?.array("contents") ?? [] {
+                if let track = Self.parseListItemTrack(item), seen.insert(track.id).inserted {
+                    tracks.append(track)
+                }
+            }
+        }
+        return tracks
     }
 
     func fetchLikedSongs() async throws -> CollectionDetail {
@@ -1202,8 +1289,11 @@ actor InnerTubeClient {
 
     private static func bestThumbnail(in thumbDict: [String: Any]?) -> URL? {
         guard let list = thumbDict?.array("thumbnails"), !list.isEmpty else { return nil }
-        let best = list.max { ($0.int("width") ?? 0) < ($1.int("width") ?? 0) }
-        guard let str = best?.string("url") else { return nil }
+        let best = list.max { ($0.int("width") ?? 0) < ($1.int("width") ?? 0) } ?? list.last
+        guard var str = best?.string("url"), !str.isEmpty else { return nil }
+        if str.hasPrefix("//") {
+            str = "https:" + str
+        }
         return URL(string: str)
     }
 

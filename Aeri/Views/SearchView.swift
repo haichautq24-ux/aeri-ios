@@ -40,13 +40,19 @@ struct SearchView: View {
     @State private var query = ""
     @State private var selectedTab: FilterTab = .all
     @State private var results = SearchResults()
+    @State private var suggestions = SearchSuggestionsResult()
+    @State private var hasSubmittedFullSearch = false
     @State private var isSearching = false
+    @State private var isLoadingSuggestions = false
     @State private var errorMessage: String?
+    @State private var suggestionTask: Task<Void, Never>?
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
-                if !results.isEmpty {
+                let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+
+                if hasSubmittedFullSearch && !results.isEmpty {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 8) {
                             ForEach(FilterTab.allCases) { tab in
@@ -75,13 +81,22 @@ struct SearchView: View {
                         .tint(.white)
                         .frame(maxWidth: .infinity)
                         .padding(.top, 70)
-                } else if let errorMessage {
+                } else if let errorMessage, hasSubmittedFullSearch {
                     ContentUnavailableView("Tìm kiếm thất bại", systemImage: "exclamationmark.triangle", description: Text(errorMessage))
                         .padding(.top, 40)
-                } else if results.isEmpty {
+                } else if trimmed.isEmpty {
                     browseQuickGrid
-                } else {
+                } else if !hasSubmittedFullSearch {
+                    liveSuggestionsContent
+                } else if !results.isEmpty {
                     resultContent
+                } else {
+                    ContentUnavailableView(
+                        "Không tìm thấy kết quả",
+                        systemImage: "magnifyingglass",
+                        description: Text("Thử từ khóa khác cho \"\(trimmed)\".")
+                    )
+                    .padding(.top, 50)
                 }
             }
             .padding(.vertical, 12)
@@ -93,17 +108,150 @@ struct SearchView: View {
                 AeriToolbarButtons()
             }
         }
-        .searchable(text: $query, prompt: "Tìm bài hát, album, nghệ sĩ...")
+        .searchable(text: $query, prompt: "Gõ vài từ để nghe bài đề xuất ngay...")
         .onChange(of: query) { _, newValue in
-            if newValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                results = SearchResults()
-                errorMessage = nil
-            }
+            handleQueryTyped(newValue)
         }
         .onSubmit(of: .search) {
-            Task { await performSearch() }
+            Task { await performFullSearch() }
         }
     }
+
+    // MARK: - Live Instant Song Suggestions (1-tap play while typing!)
+
+    @ViewBuilder
+    private var liveSuggestionsContent: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            if isLoadingSuggestions && suggestions.isEmpty {
+                HStack(spacing: 10) {
+                    ProgressView().tint(.white).controlSize(.small)
+                    Text("Đang tìm bài hát phù hợp...")
+                        .font(.subheadline)
+                        .foregroundStyle(.white.opacity(0.72))
+                }
+                .padding(.horizontal)
+            }
+
+            // Instant playable songs — tap to play immediately without finishing typing!
+            if !suggestions.instantSongs.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Text("Bài hát đề xuất • Bấm để nghe ngay")
+                            .font(.subheadline.bold())
+                            .foregroundStyle(.white.opacity(0.9))
+                        Spacer()
+                        if isLoadingSuggestions {
+                            ProgressView().tint(.white).controlSize(.mini)
+                        }
+                    }
+                    .padding(.horizontal)
+
+                    VStack(spacing: 0) {
+                        ForEach(Array(suggestions.instantSongs.enumerated()), id: \.element.id) { idx, track in
+                            Button {
+                                player.play(track: track, inQueue: suggestions.instantSongs)
+                            } label: {
+                                HStack(spacing: 12) {
+                                    ArtworkImage(url: track.highResArtworkURL ?? track.thumbnailURL, size: 48, cornerRadius: 8)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(track.title)
+                                            .font(.body.weight(.semibold))
+                                            .foregroundStyle(player.currentTrack?.id == track.id ? settings.accentColor : .white)
+                                            .lineLimit(1)
+                                        Text(track.artistLine)
+                                            .font(.caption)
+                                            .foregroundStyle(.white.opacity(0.68))
+                                            .lineLimit(1)
+                                    }
+                                    Spacer(minLength: 8)
+                                    Image(systemName: "play.circle.fill")
+                                        .font(.title2)
+                                        .foregroundStyle(settings.accentColor)
+                                }
+                                .padding(.vertical, 8)
+                                .padding(.horizontal, 12)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+
+                            if idx < suggestions.instantSongs.count - 1 {
+                                Divider().background(.white.opacity(0.1)).padding(.leading, 72)
+                            }
+                        }
+                    }
+                    .background(.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .padding(.horizontal)
+                }
+            }
+
+            // Direct artists / albums from YouTube suggestions
+            if !suggestions.directCards.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Nghệ sĩ & Đĩa nhạc khớp nhanh")
+                        .font(.subheadline.bold())
+                        .foregroundStyle(.white.opacity(0.85))
+                        .padding(.horizontal)
+
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        LazyHStack(alignment: .top, spacing: 12) {
+                            ForEach(suggestions.directCards) { card in
+                                NavigationLink(value: card.target) {
+                                    MediaCardTile(card: card, width: 128)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(.horizontal)
+                    }
+                }
+            }
+
+            // Query autocompletions
+            if !suggestions.queries.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Gợi ý từ khóa")
+                        .font(.subheadline.bold())
+                        .foregroundStyle(.white.opacity(0.85))
+                        .padding(.horizontal)
+
+                    VStack(spacing: 0) {
+                        ForEach(Array(suggestions.queries.prefix(6).enumerated()), id: \.offset) { idx, text in
+                            Button {
+                                query = text
+                                Task { await performFullSearch(overrideQuery: text) }
+                            } label: {
+                                HStack(spacing: 12) {
+                                    Image(systemName: "magnifyingglass")
+                                        .font(.subheadline)
+                                        .foregroundStyle(.white.opacity(0.6))
+                                    Text(text)
+                                        .font(.body)
+                                        .foregroundStyle(.white)
+                                        .lineLimit(1)
+                                    Spacer()
+                                    Image(systemName: "arrow.up.left")
+                                        .font(.caption)
+                                        .foregroundStyle(.white.opacity(0.45))
+                                }
+                                .padding(.vertical, 11)
+                                .padding(.horizontal, 14)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+
+                            if idx < min(suggestions.queries.count, 6) - 1 {
+                                Divider().background(.white.opacity(0.1)).padding(.leading, 42)
+                            }
+                        }
+                    }
+                    .background(.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .padding(.horizontal)
+                }
+            }
+        }
+    }
+
+    // MARK: - Quick Categories & Full Search Results
 
     private var browseQuickGrid: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -116,7 +264,7 @@ struct SearchView: View {
                 ForEach(quickGenres) { genre in
                     Button {
                         query = genre.query
-                        Task { await performSearch() }
+                        Task { await performFullSearch(overrideQuery: genre.query) }
                     } label: {
                         HStack(spacing: 0) {
                             Rectangle()
@@ -253,9 +401,68 @@ struct SearchView: View {
         }
     }
 
-    private func performSearch() async {
-        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+    // MARK: - Search & Live Suggestion Logic
+
+    private func handleQueryTyped(_ newValue: String) {
+        suggestionTask?.cancel()
+        let trimmed = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            suggestions = SearchSuggestionsResult()
+            results = SearchResults()
+            hasSubmittedFullSearch = false
+            isLoadingSuggestions = false
+            errorMessage = nil
+            return
+        }
+
+        hasSubmittedFullSearch = false
+        isLoadingSuggestions = true
+        let hideExplicit = settings.hideExplicit
+
+        suggestionTask = Task {
+            // Short 220 ms debounce so suggestions pop in smoothly while typing
+            try? await Task.sleep(for: .milliseconds(220))
+            guard !Task.isCancelled else { return }
+
+            let capturedQuery = trimmed
+            async let suggPair = try? InnerTubeClient.shared.fetchSearchSuggestions(input: capturedQuery)
+            async let quickSongs: [Track] = {
+                guard capturedQuery.count >= 2 else { return [] }
+                return (try? await InnerTubeClient.shared.searchSongsOnly(query: capturedQuery)) ?? []
+            }()
+
+            let resolvedSugg = await suggPair
+            let resolvedSongs = await quickSongs
+            guard !Task.isCancelled else { return }
+
+            var directSongTracks: [Track] = []
+            var nonSongCards: [MediaCard] = []
+            for card in resolvedSugg?.cards ?? [] {
+                if case let .song(t) = card.target {
+                    directSongTracks.append(t)
+                } else {
+                    nonSongCards.append(card)
+                }
+            }
+
+            let mergedSongs = RecommendationEngine.deduplicateTracks(directSongTracks + resolvedSongs)
+                .filter { !hideExplicit || !$0.isExplicit }
+
+            suggestions = SearchSuggestionsResult(
+                queries: resolvedSugg?.queries ?? [],
+                directCards: Array(nonSongCards.prefix(6)),
+                instantSongs: Array(mergedSongs.prefix(6))
+            )
+            isLoadingSuggestions = false
+        }
+    }
+
+    private func performFullSearch(overrideQuery: String? = nil) async {
+        suggestionTask?.cancel()
+        let trimmed = (overrideQuery ?? query).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
+        hasSubmittedFullSearch = true
+        isLoadingSuggestions = false
         isSearching = true
         errorMessage = nil
         do {

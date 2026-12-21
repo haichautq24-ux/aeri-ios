@@ -52,6 +52,45 @@ final class ListeningHistoryStore {
         save()
     }
 
+    /// Imports listening history & liked songs from a signed-in Google / YouTube Music account,
+    /// preserving order and merging with local plays without losing counts.
+    func importAccountHistory(historyTracks: [Track], likedTracks: [Track] = []) {
+        let mergedSource = RecommendationEngine.deduplicateTracks(historyTracks + likedTracks.prefix(30))
+        guard !mergedSource.isEmpty else { return }
+
+        var byId: [String: HistoryEntry] = Dictionary(uniqueKeysWithValues: entries.map { ($0.track.id, $0) })
+        let baseDate = Date()
+
+        for (offset, track) in mergedSource.enumerated() {
+            let genres = Self.detectGenres(for: track)
+            // Preserve YouTube Music's newest-first recency ordering
+            let syntheticDate = baseDate.addingTimeInterval(-Double(offset) * 180.0)
+            if var existing = byId[track.id] {
+                if existing.genres.isEmpty { existing.genres = genres }
+                if existing.playCount < 2 && offset < 20 {
+                    existing.playCount += 1
+                }
+                byId[track.id] = existing
+            } else {
+                byId[track.id] = HistoryEntry(
+                    track: track,
+                    playCount: offset < 15 ? 2 : 1,
+                    lastPlayedAt: syntheticDate,
+                    totalListenedSeconds: Double(track.durationSeconds ?? 180),
+                    genres: genres
+                )
+            }
+        }
+
+        entries = Array(
+            byId.values
+                .sorted { $0.lastPlayedAt > $1.lastPlayedAt }
+                .prefix(maxEntries)
+        )
+        historyVersion += 1
+        save()
+    }
+
     func addListenedTime(videoId: String, seconds: Double) {
         guard seconds > 0, let idx = entries.firstIndex(where: { $0.track.id == videoId }) else { return }
         entries[idx].totalListenedSeconds += seconds

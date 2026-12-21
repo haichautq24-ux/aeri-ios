@@ -72,15 +72,29 @@ struct AeriToolbarButtons: View {
             Button {
                 showSettings = true
             } label: {
-                if let avatarURL = sessionStore.session?.accountAvatarURL {
-                    ArtworkImage(url: avatarURL, size: 30, isCircle: true)
-                } else {
-                    let initial = String((sessionStore.session?.accountName ?? "A").prefix(1)).uppercased()
-                    Text(initial)
-                        .font(.caption.bold())
-                        .foregroundStyle(.white)
-                        .frame(width: 30, height: 30)
-                        .background(settings.accentColor, in: Circle())
+                ZStack {
+                    if let avatarURL = sessionStore.session?.accountAvatarURL {
+                        ArtworkImage(url: avatarURL, size: 32, isCircle: true)
+                            .overlay {
+                                Circle().strokeBorder(.white.opacity(0.28), lineWidth: 1)
+                            }
+                    } else {
+                        let initial = String((sessionStore.session?.accountName ?? "A").prefix(1)).uppercased()
+                        Text(initial)
+                            .font(.caption.bold())
+                            .foregroundStyle(.white)
+                            .frame(width: 32, height: 32)
+                            .background(settings.accentColor, in: Circle())
+                    }
+
+                    if sessionStore.isSyncingAccount {
+                        Circle()
+                            .fill(.black.opacity(0.45))
+                            .frame(width: 32, height: 32)
+                        ProgressView()
+                            .tint(.white)
+                            .scaleEffect(0.65)
+                    }
                 }
             }
         }

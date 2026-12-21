@@ -7,6 +7,9 @@ final class SessionStore {
     static let shared = SessionStore()
 
     private(set) var session: GoogleSession?
+    private(set) var isSyncingAccount: Bool = false
+    private(set) var syncRevision: Int = 0
+    private(set) var importedHistoryCount: Int = 0
 
     var isSignedIn: Bool {
         session?.hasAuthCookie == true
@@ -17,19 +20,55 @@ final class SessionStore {
     }
 
     func completeSignIn(cookie: String) async {
-        var newSession = GoogleSession(cookie: cookie)
+        let newSession = GoogleSession(cookie: cookie)
         await InnerTubeClient.shared.setSession(newSession)
-        if let info = try? await InnerTubeClient.shared.fetchAccountInfo() {
-            newSession.accountName = info.name
-            newSession.accountAvatarURL = info.avatarURL
-            await InnerTubeClient.shared.setSession(newSession)
-        }
         self.session = newSession
+        await syncAccountData()
+    }
+
+    /// Refreshes Google avatar + account name and imports YouTube Music listening history & Liked Songs.
+    func syncAccountData() async {
+        guard var active = session, active.hasAuthCookie else { return }
+        isSyncingAccount = true
+        defer { isSyncingAccount = false }
+
+        async let infoTask = try? InnerTubeClient.shared.fetchAccountInfo()
+        async let historyTask = try? InnerTubeClient.shared.fetchAccountHistory()
+        async let likedTask = try? InnerTubeClient.shared.fetchLikedSongs()
+
+        if let info = await infoTask {
+            if let name = info.name, !name.isEmpty {
+                active.accountName = name
+            }
+            if let avatar = info.avatarURL {
+                active.accountAvatarURL = avatar
+            }
+            await InnerTubeClient.shared.setSession(active)
+            self.session = active
+        }
+
+        let remoteHistory = await historyTask ?? []
+        let remoteLiked = (await likedTask)?.tracks ?? []
+
+        if !remoteLiked.isEmpty {
+            AudioPlayerManager.shared.syncLikedTrackIds(remoteLiked.map(\.id))
+        }
+        if !remoteHistory.isEmpty || !remoteLiked.isEmpty {
+            ListeningHistoryStore.shared.importAccountHistory(
+                historyTracks: remoteHistory,
+                likedTracks: remoteLiked
+            )
+            importedHistoryCount = remoteHistory.count
+            RecommendationEngine.shared.refreshIfNeeded(force: true)
+        }
+        syncRevision += 1
     }
 
     func signOut() async {
         await InnerTubeClient.shared.signOut()
         self.session = nil
+        self.importedHistoryCount = 0
+        syncRevision += 1
     }
 }
 
@@ -53,6 +92,11 @@ struct AeriApp: App {
                 .environment(recommendations)
                 .tint(settings.accentColor)
                 .preferredColorScheme(.dark)
+                .task {
+                    if sessionStore.isSignedIn {
+                        await sessionStore.syncAccountData()
+                    }
+                }
         }
     }
 }

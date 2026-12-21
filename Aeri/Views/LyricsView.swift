@@ -1,16 +1,15 @@
 import SwiftUI
 
-/// Authentic SwiftUI port of Aeri Windows' Better Lyrics / Apple Music Karaoke renderer (`ytm-rs/src/ui/karaoke.rs`):
+/// Authentic 120fps Apple Music / Aeri real-time Karaoke renderer (`ytm-rs/src/ui/karaoke.rs`):
+/// - Runs real-time left-to-right glowing word sweep for BOTH word-synced (TTML) AND line-synced (LRC) lyrics
 /// - +150 ms richsync lead / +115 ms line-sync lead
-/// - 60 fps left-to-right soft-edge gradient sweep per word (`SWIPE_LEAD = 0.1`, `SWIPE_DURATION = 1.6`)
-/// - Smooth -3 pt vertical word lift + decaying white glow bloom + long-word swell (> 1.5 s)
-/// - 6-step Apple Music depth blur (`[2.0, 3.5, 5.0, 6.5, 8.0, 9.5]`) & `cubic-bezier(0.86, 0, 0.2, 1)` scroll easing
+/// - Smooth -3.5 pt vertical word lift + decaying white bloom glow + long-word swell (> 1.5 s)
+/// - 6-step Apple Music depth blur (`[2.0, 3.5, 5.0, 6.5, 8.0, 9.5]`) & `cubic-bezier(0.86, 0, 0.2, 1)` scroll
 /// - 3-dot sequential filling instrumental breaks (`paint_break`)
 struct LyricsView: View {
     @Environment(AudioPlayerManager.self) private var player
     @Environment(SettingsStore.self) private var settings
 
-    // Exact constants from `ytm-rs/src/ui/karaoke.rs` & `apple-music.json`
     private static let richSyncLeadSec: Double = 0.150
     private static let lineSyncLeadSec: Double = 0.115
     private static let upcomingBlurSteps: [CGFloat] = [2.0, 3.5, 5.0, 6.5, 8.0, 9.5]
@@ -93,7 +92,7 @@ struct LyricsView: View {
                 let scrollDur = (settings.themeStyle == .appleMusic ? 0.45 : 0.72) / max(settings.animationSpeed, 0.25)
                 let curve: Animation = settings.reduceAnimations
                     ? .easeOut(duration: 0.15)
-                    : .timingCurve(0.86, 0.0, 0.2, 1.0, duration: scrollDur) // `SCROLL_EASE` from `karaoke.rs:94`
+                    : .timingCurve(0.86, 0.0, 0.2, 1.0, duration: scrollDur)
                 withAnimation(curve) {
                     proxy.scrollTo(lyrics.lines[newIndex].id, anchor: .center)
                 }
@@ -110,7 +109,7 @@ struct LyricsView: View {
         clockSec: Double
     ) -> some View {
         let blur = blurRadius(isActive: isActive, signedDelta: signedDelta, syncKind: syncKind)
-        let lineScale: CGFloat = (syncKind == .unsynced || isActive) ? 1.0 : 0.95 // `karaoke.rs:17` 0.95 -> 1.0
+        let lineScale: CGFloat = (syncKind == .unsynced || isActive) ? 1.0 : 0.95
         let scaleDur = 0.166 / max(settings.animationSpeed, 0.25)
 
         Group {
@@ -121,9 +120,14 @@ struct LyricsView: View {
                     clockSec: clockSec,
                     blur: blur
                 )
-            } else if syncKind == .word && !line.words.isEmpty && isActive {
+            } else if isActive && syncKind != .unsynced {
+                // Real-time word-by-word sweep for BOTH native word-synced (TTML) and line-synced (LRC)
+                let spans = (syncKind == .word && !line.words.isEmpty)
+                    ? line.words
+                    : Self.synthesizeWordTimings(for: line)
+
                 WordWrapFlowLayout(horizontalSpacing: 0, verticalSpacing: 4) {
-                    ForEach(line.words) { word in
+                    ForEach(spans) { word in
                         KaraokeWordSpan(
                             word: word,
                             clockSec: clockSec,
@@ -144,10 +148,6 @@ struct LyricsView: View {
                     .font(.system(size: isActive ? settings.lyricsFontScale.activeSize : settings.lyricsFontScale.inactiveSize, weight: .bold))
                     .foregroundStyle(.white.opacity(opacity))
                     .lineSpacing(5)
-                    .shadow(
-                        color: (isActive && settings.lyricsWordGlow) ? .white.opacity(0.45) : .clear,
-                        radius: 10
-                    )
                     .blur(radius: blur)
             }
         }
@@ -155,7 +155,38 @@ struct LyricsView: View {
         .animation(settings.reduceAnimations ? nil : .easeOut(duration: scaleDur), value: isActive)
     }
 
-    /// 6-step Apple Music / Aeri depth blur (`apple-music.json:56-87`).
+    /// Synthesizes smooth character-weighted word timings for line-synced (LRC) lyrics so
+    /// Apple Music's running glowing text effect works smoothly even on songs without TTML word tags.
+    nonisolated static func synthesizeWordTimings(for line: LyricLine) -> [LyricWord] {
+        let tokens = line.text.split(separator: " ", omittingEmptySubsequences: true).map(String.init)
+        guard !tokens.isEmpty else { return [] }
+
+        let totalChars = max(tokens.reduce(0) { $0 + max($1.count, 1) }, 1)
+        // Cap estimated active singing duration so long instrumental tails after a short line don't crawl
+        let naturalSingMs = max(1400, min(line.durationMs, totalChars * 95))
+        let activeWindowMs = max(500, min(line.durationMs, naturalSingMs))
+
+        var cursorMs = line.startMs
+        var words: [LyricWord] = []
+        words.reserveCapacity(tokens.count)
+
+        for (idx, token) in tokens.enumerated() {
+            let weight = Double(max(token.count, 1)) / Double(totalChars)
+            let wordDur = max(120, Int((Double(activeWindowMs) * weight).rounded()))
+            let suffix = idx < tokens.count - 1 ? " " : ""
+            words.append(
+                LyricWord(
+                    startMs: cursorMs,
+                    durationMs: wordDur,
+                    text: token + suffix,
+                    isBackground: false
+                )
+            )
+            cursorMs += wordDur
+        }
+        return words
+    }
+
     private func blurRadius(isActive: Bool, signedDelta: Int, syncKind: LyricsSyncKind) -> CGFloat {
         guard settings.blurInactiveLyrics, syncKind != .unsynced, !isActive else { return 0 }
         if signedDelta < 0 {
@@ -171,8 +202,8 @@ struct LyricsView: View {
     }
 }
 
-/// Renders one timed karaoke word with Aeri's exact left-to-right soft gradient sweep,
-/// `-3 pt` upward lift (`word_rise_px`), long-word swell (`> 1.5 s`), and decaying bloom shadow.
+/// Renders one timed karaoke word with Apple Music / Aeri's real-time left-to-right soft gradient sweep,
+/// `-3.5 pt` upward lift, long-word swell (`> 1.5 s`), and decaying bloom shadow at 120fps.
 private struct KaraokeWordSpan: View {
     let word: LyricWord
     let clockSec: Double
@@ -184,43 +215,39 @@ private struct KaraokeWordSpan: View {
         let start = Double(word.startMs) / 1000.0
         let dur = max(Double(word.durationMs) / 1000.0, 0.08)
 
-        // Exact swipe math from `ytm-rs/src/ui/karaoke.rs:105-110`
-        let lead = dur * 0.1
-        let swipeDur = max(dur * 1.6, 0.14)
+        let lead = dur * 0.10
+        let swipeDur = max(dur * 1.45, 0.14)
         let swipeProgress = min(max((clockSec - (start - lead)) / swipeDur, 0.0), 1.0)
 
-        // Linear sweep from -0.2..-0.1 to 1.4..1.5 mapped to gradient stops [0, 1]
-        let edgeStart = -0.2 + 1.6 * swipeProgress
-        let edgeEnd = -0.1 + 1.6 * swipeProgress
+        let edgeStart = -0.18 + 1.52 * swipeProgress
+        let edgeEnd = -0.06 + 1.52 * swipeProgress
         let stop0 = min(max(edgeStart, 0.0), 1.0)
         let stop1 = min(max(edgeEnd, stop0 + 0.001), 1.0)
 
-        // Word rise (`word_rise_px: 3.0`, `word_rise_secs: 0.2`) & long-word swell (`LONG_WORD = 1.5s`)
         let elapsedSinceStart = clockSec - start
-        let riseT = min(max(elapsedSinceStart / 0.20, 0.0), 1.0)
+        let riseT = min(max(elapsedSinceStart / 0.22, 0.0), 1.0)
         let easedRise = 1.0 - pow(1.0 - riseT, 3.0)
-        let liftY: CGFloat = reduceMotion ? 0 : CGFloat(-3.0 * easedRise)
+        let liftY: CGFloat = reduceMotion ? 0 : CGFloat(-3.5 * easedRise)
         let isLongWord = dur >= 1.5 && elapsedSinceStart > 0 && elapsedSinceStart < dur * 1.2
-        let wordScale: CGFloat = (isLongWord && !reduceMotion) ? CGFloat(1.0 + 0.045 * sin(min(elapsedSinceStart / dur, 1.0) * .pi)) : 1.0
+        let wordScale: CGFloat = (isLongWord && !reduceMotion)
+            ? CGFloat(1.0 + 0.045 * sin(min(elapsedSinceStart / dur, 1.0) * .pi))
+            : 1.0
 
-        // Decaying white glow over `max(1.2 * dur, 1.2s)` (`karaoke.rs:15-16`)
         let glowDuration = max(dur * 1.2, 1.2)
         let glowDecay = elapsedSinceStart >= 0 ? max(0.0, 1.0 - (elapsedSinceStart / glowDuration)) : 0.0
-        let glowOpacity = enableGlow ? (0.62 * glowDecay * (swipeProgress > 0.02 ? 1.0 : 0.0)) : 0.0
+        let glowOpacity = enableGlow ? (0.68 * glowDecay * (swipeProgress > 0.02 ? 1.0 : 0.0)) : 0.0
 
         let effectiveSize = word.isBackground ? fontSize * 0.72 : fontSize
 
         ZStack(alignment: .leading) {
-            // Unsung dim copy
             Text(word.text)
                 .font(.system(size: effectiveSize, weight: .bold))
-                .foregroundStyle(.white.opacity(0.28))
+                .foregroundStyle(.white.opacity(0.26))
 
-            // Lit copy revealed by sweeping soft-edge gradient mask
             Text(word.text)
                 .font(.system(size: effectiveSize, weight: .bold))
                 .foregroundStyle(.white)
-                .shadow(color: .white.opacity(glowOpacity), radius: 10)
+                .shadow(color: .white.opacity(glowOpacity), radius: 11)
                 .mask {
                     LinearGradient(
                         stops: [
@@ -240,7 +267,6 @@ private struct KaraokeWordSpan: View {
     }
 }
 
-/// Instrumental interlude: 3 dots filling sequentially left-to-right (`ytm-rs/src/ui/karaoke.rs:3205-3218`).
 private struct InstrumentalDotsRow: View {
     let line: LyricLine
     let isActive: Bool
@@ -268,7 +294,6 @@ private struct InstrumentalDotsRow: View {
     }
 }
 
-/// Flow layout wrapping karaoke word spans left-to-right without line-clipping glitches on portrait screens.
 private struct WordWrapFlowLayout: Layout {
     var horizontalSpacing: CGFloat = 0
     var verticalSpacing: CGFloat = 4

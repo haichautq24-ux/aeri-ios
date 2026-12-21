@@ -255,6 +255,16 @@ struct SearchResults: Sendable {
     }
 }
 
+struct SearchSuggestionsResult: Sendable {
+    var queries: [String] = []
+    var directCards: [MediaCard] = []
+    var instantSongs: [Track] = []
+
+    var isEmpty: Bool {
+        queries.isEmpty && directCards.isEmpty && instantSongs.isEmpty
+    }
+}
+
 struct CollectionDetail: Sendable {
     let id: String
     let title: String

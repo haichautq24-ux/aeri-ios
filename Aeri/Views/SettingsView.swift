@@ -286,11 +286,21 @@ struct SettingsView: View {
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(sessionStore.session?.accountName ?? "Tài khoản Google")
                                         .font(.headline)
-                                    Text("Đã kết nối YouTube Music")
+                                    Text(sessionStore.isSyncingAccount ? "Đang đồng bộ ảnh & lịch sử nghe..." : "Đã đồng bộ YouTube Music")
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
                                 }
                                 Spacer()
+                                Button {
+                                    Task { await sessionStore.syncAccountData() }
+                                } label: {
+                                    Image(systemName: "arrow.triangle.2.circlepath")
+                                        .font(.subheadline)
+                                        .foregroundStyle(settings.accentColor)
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(sessionStore.isSyncingAccount)
+
                                 Button("Đăng xuất", role: .destructive) {
                                     Task { await sessionStore.signOut() }
                                 }
