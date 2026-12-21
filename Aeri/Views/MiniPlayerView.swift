@@ -6,13 +6,19 @@ struct MiniPlayerView: View {
     @Binding var showNowPlaying: Bool
 
     var body: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 11) {
             if let track = player.currentTrack {
-                ArtworkImage(url: track.highResArtworkURL ?? track.thumbnailURL, size: placement == .inline ? 32 : 40, cornerRadius: 8)
+                ArtworkImage(
+                    url: track.highResArtworkURL ?? track.thumbnailURL,
+                    size: placement == .inline ? 32 : 40,
+                    cornerRadius: 7
+                )
+                .shadow(color: .black.opacity(0.18), radius: 4, y: 2)
 
                 VStack(alignment: .leading, spacing: 1) {
                     Text(track.title)
-                        .font(.subheadline.weight(.semibold))
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(.primary)
                         .lineLimit(1)
                     if placement != .inline {
                         Text(track.artistLine)
@@ -27,12 +33,14 @@ struct MiniPlayerView: View {
                 if player.isLoading {
                     ProgressView()
                         .controlSize(.small)
+                        .frame(width: 32, height: 32)
                 } else {
                     Button {
                         player.togglePlayPause()
                     } label: {
                         Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
                             .font(.title3)
+                            .foregroundStyle(.primary)
                             .frame(width: 32, height: 32)
                     }
                     .buttonStyle(.plain)
@@ -44,22 +52,25 @@ struct MiniPlayerView: View {
                     } label: {
                         Image(systemName: "forward.fill")
                             .font(.body)
+                            .foregroundStyle(.primary)
                             .frame(width: 30, height: 32)
                     }
                     .buttonStyle(.plain)
                 }
             } else {
-                Image(systemName: "music.note")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
+                ArtworkImage(url: nil, size: placement == .inline ? 30 : 38, cornerRadius: 7)
                 Text("Not Playing")
-                    .font(.subheadline)
+                    .font(.subheadline.weight(.medium))
                     .foregroundStyle(.secondary)
                 Spacer()
+                Image(systemName: "play.fill")
+                    .font(.body)
+                    .foregroundStyle(.tertiary)
+                    .padding(.trailing, 4)
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 8)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
         .contentShape(Rectangle())
         .onTapGesture {
             if player.currentTrack != nil {

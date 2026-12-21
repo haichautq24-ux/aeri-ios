@@ -499,6 +499,11 @@ actor InnerTubeClient {
         return Self.parseHome(json)
     }
 
+    func fetchExplore() async throws -> HomeFeed {
+        let json = try await callWebRemix(endpoint: "browse", body: ["browseId": "FEmusic_explore"], authenticated: true)
+        return Self.parseHome(json)
+    }
+
     static func parseHome(_ json: [String: Any]) -> HomeFeed {
         let sectionList = json
             .dict("contents")?

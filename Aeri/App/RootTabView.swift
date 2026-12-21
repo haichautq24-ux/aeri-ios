@@ -13,7 +13,14 @@ struct RootTabView: View {
                 }
             }
 
-            Tab("Library", systemImage: "music.note.list") {
+            Tab("New", systemImage: "square.grid.2x2.fill") {
+                NavigationStack {
+                    NewExploreView()
+                        .withBrowseDestinations()
+                }
+            }
+
+            Tab("Library", systemImage: "square.stack.fill") {
                 NavigationStack {
                     LibraryView()
                         .withBrowseDestinations()
@@ -27,13 +34,14 @@ struct RootTabView: View {
                 }
             }
         }
+        .tint(Color.accentColor)
         .tabBarMinimizeBehavior(.onScrollDown)
         .tabViewBottomAccessory {
             MiniPlayerView(showNowPlaying: $showNowPlaying)
         }
         .sheet(isPresented: $showNowPlaying) {
             NowPlayingView()
-                .presentationDragIndicator(.visible)
+                .presentationDragIndicator(.hidden)
         }
     }
 }

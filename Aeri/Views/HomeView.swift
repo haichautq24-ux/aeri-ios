@@ -10,10 +10,10 @@ struct HomeView: View {
 
     var body: some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 24) {
+            LazyVStack(alignment: .leading, spacing: 28) {
                 if let chips = feed?.chips, !chips.isEmpty {
                     ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 10) {
+                        HStack(spacing: 8) {
                             ForEach(chips) { chip in
                                 Button {
                                     let nextParams = chip.isSelected ? nil : chip.params
@@ -23,14 +23,13 @@ struct HomeView: View {
                                     Text(chip.title)
                                         .font(.subheadline.weight(.medium))
                                         .padding(.horizontal, 14)
-                                        .padding(.vertical, 8)
+                                        .padding(.vertical, 7)
                                         .foregroundStyle(chip.isSelected ? .white : .primary)
                                         .background(
-                                            chip.isSelected ? Color.accentColor : Color.clear,
+                                            chip.isSelected ? Color.accentColor : Color.secondary.opacity(0.14),
                                             in: Capsule()
                                         )
                                 }
-                                .glassEffect(.regular.interactive(), in: .capsule)
                                 .buttonStyle(.plain)
                             }
                         }
@@ -39,30 +38,40 @@ struct HomeView: View {
                 }
 
                 if isLoading && feed == nil {
-                    ProgressView("Loading YouTube Music...")
+                    ProgressView()
                         .frame(maxWidth: .infinity)
-                        .padding(.top, 80)
+                        .padding(.top, 90)
                 } else if let errorMessage, feed == nil {
                     ContentUnavailableView {
-                        Label("Unable to Load Feed", systemImage: "wifi.exclamationmark")
+                        Label("Unable to Load Home", systemImage: "wifi.exclamationmark")
                     } description: {
                         Text(errorMessage)
                     } actions: {
-                        Button("Retry") {
+                        Button("Try Again") {
                             Task { await loadHome(params: selectedParams) }
                         }
                         .buttonStyle(.borderedProminent)
                     }
                     .padding(.top, 40)
                 } else if let shelves = feed?.shelves {
+                    let firstCardShelfId = shelves.first(where: { !$0.cards.isEmpty })?.id
                     ForEach(shelves) { shelf in
-                        shelfSection(shelf)
+                        if shelf.id == firstCardShelfId {
+                            editorialHeroSection(shelf)
+                        } else {
+                            standardShelfSection(shelf)
+                        }
                     }
                 }
             }
-            .padding(.vertical, 12)
+            .padding(.vertical, 10)
         }
-        .navigationTitle("Aeri")
+        .navigationTitle("Home")
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                AccountToolbarButton()
+            }
+        }
         .refreshable {
             await loadHome(params: selectedParams)
         }
@@ -73,28 +82,65 @@ struct HomeView: View {
         }
     }
 
+    /// Apple Music's signature "Top Picks for You" large vertical editorial shelf.
     @ViewBuilder
-    private func shelfSection(_ shelf: MediaShelf) -> some View {
+    private func editorialHeroSection(_ shelf: MediaShelf) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(shelf.title)
-                .font(.title3.bold())
+                .font(.title2.bold())
                 .padding(.horizontal)
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyHStack(alignment: .top, spacing: 14) {
+                    ForEach(shelf.cards) { card in
+                        switch card.target {
+                        case let .song(track):
+                            Button {
+                                player.play(track: track)
+                            } label: {
+                                EditorialHeroCard(card: card, eyebrow: "Featured")
+                            }
+                            .buttonStyle(.plain)
+                        case .album, .playlist, .artist:
+                            NavigationLink(value: card.target) {
+                                EditorialHeroCard(card: card, eyebrow: eyebrowLabel(for: card.target))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+                .padding(.horizontal)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func standardShelfSection(_ shelf: MediaShelf) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 4) {
+                Text(shelf.title)
+                    .font(.title2.bold())
+                Image(systemName: "chevron.right")
+                    .font(.subheadline.bold())
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal)
 
             if !shelf.cards.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
-                    LazyHStack(alignment: .top, spacing: 14) {
+                    LazyHStack(alignment: .top, spacing: 12) {
                         ForEach(shelf.cards) { card in
                             switch card.target {
                             case let .song(track):
                                 Button {
                                     player.play(track: track)
                                 } label: {
-                                    MediaCardTile(card: card)
+                                    MediaCardTile(card: card, width: 158)
                                 }
                                 .buttonStyle(.plain)
                             case .album, .playlist, .artist:
                                 NavigationLink(value: card.target) {
-                                    MediaCardTile(card: card)
+                                    MediaCardTile(card: card, width: 158)
                                 }
                                 .buttonStyle(.plain)
                             }
@@ -105,15 +151,27 @@ struct HomeView: View {
             }
 
             if !shelf.tracks.isEmpty {
-                VStack(spacing: 10) {
-                    ForEach(shelf.tracks) { track in
+                VStack(spacing: 0) {
+                    ForEach(Array(shelf.tracks.enumerated()), id: \.element.id) { idx, track in
                         TrackRowView(track: track) {
                             player.play(track: track, inQueue: shelf.tracks)
+                        }
+                        if idx < shelf.tracks.count - 1 {
+                            Divider().padding(.leading, 60)
                         }
                     }
                 }
                 .padding(.horizontal)
             }
+        }
+    }
+
+    private func eyebrowLabel(for target: BrowseTarget) -> String {
+        switch target {
+        case .album: return "Album"
+        case .playlist: return "Made for You"
+        case .artist: return "Artist"
+        case .song: return "Top Pick"
         }
     }
 
