@@ -20,11 +20,35 @@ final class SettingsStore {
     var crossfadeSeconds: Double { didSet { defaults.set(crossfadeSeconds, forKey: "set.crossfadeSeconds") } }
 
     // MARK: - Âm thanh & Bộ chỉnh âm (Sound & EQ)
+    var audioQuality: AudioQuality { didSet { defaults.set(audioQuality.rawValue, forKey: "set.audioQuality") } }
+    var dataSaverEnabled: Bool { didSet { defaults.set(dataSaverEnabled, forKey: "set.dataSaverEnabled") } }
+    var lowQualityOnCellular: Bool { didSet { defaults.set(lowQualityOnCellular, forKey: "set.lowQualityOnCellular") } }
     var normalizeVolume: Bool { didSet { defaults.set(normalizeVolume, forKey: "set.normalizeVolume") } }
     var playbackSpeed: Double { didSet { defaults.set(playbackSpeed, forKey: "set.playbackSpeed") } }
     var eqEnabled: Bool { didSet { defaults.set(eqEnabled, forKey: "set.eqEnabled") } }
     var eqPreset: EQPreset { didSet { defaults.set(eqPreset.rawValue, forKey: "set.eqPreset") } }
     var eqBands: [Double] { didSet { defaults.set(eqBands, forKey: "set.eqBands") } }
+
+    /// Resolves the actual quality used for the next track considering Data Saver & Cellular 4G/5G.
+    var effectiveAudioQuality: AudioQuality {
+        Self.resolveEffectiveQuality(
+            preferred: audioQuality,
+            dataSaver: dataSaverEnabled,
+            lowOnCellular: lowQualityOnCellular,
+            isOnCellular: NetworkMonitor.shared.isOnCellular
+        )
+    }
+
+    nonisolated static func resolveEffectiveQuality(
+        preferred: AudioQuality,
+        dataSaver: Bool,
+        lowOnCellular: Bool,
+        isOnCellular: Bool
+    ) -> AudioQuality {
+        if dataSaver { return .low }
+        if lowOnCellular && isOnCellular { return .low }
+        return preferred
+    }
 
     // MARK: - Lời bài hát (Lyrics)
     var blurInactiveLyrics: Bool { didSet { defaults.set(blurInactiveLyrics, forKey: "set.blurInactiveLyrics") } }
@@ -72,6 +96,9 @@ final class SettingsStore {
         self.crossfadeEnabled = d.object(forKey: "set.crossfadeEnabled") as? Bool ?? true
         self.crossfadeSeconds = d.object(forKey: "set.crossfadeSeconds") as? Double ?? 3.0
 
+        self.audioQuality = AudioQuality(rawValue: d.string(forKey: "set.audioQuality") ?? "") ?? .high
+        self.dataSaverEnabled = d.object(forKey: "set.dataSaverEnabled") as? Bool ?? false
+        self.lowQualityOnCellular = d.object(forKey: "set.lowQualityOnCellular") as? Bool ?? true
         self.normalizeVolume = d.object(forKey: "set.normalizeVolume") as? Bool ?? true
         self.playbackSpeed = d.object(forKey: "set.playbackSpeed") as? Double ?? 1.0
         self.eqEnabled = d.object(forKey: "set.eqEnabled") as? Bool ?? false

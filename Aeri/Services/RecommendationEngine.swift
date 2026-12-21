@@ -248,6 +248,171 @@ final class RecommendationEngine {
         self.personalizedShelves = shelves
     }
 
+    // MARK: - Spotify-Style Next-Song Recommendation Engine (Remix & Cover Inclusive)
+
+    /// Builds a Spotify-style Up Next queue from a seed track (including songs played from Search).
+    /// Deliberately preserves remixes, covers, acoustic, and live versions without filtering them out.
+    func fetchSpotifyStyleNextTracks(
+        for seed: Track,
+        excluding existingIds: Set<String> = [],
+        dislikedIds: Set<String> = []
+    ) async -> [Track] {
+        let hideExplicit = SettingsStore.shared.hideExplicit
+        let history = ListeningHistoryStore.shared
+        let recentIds = Set(history.recentTracks(limit: 25).map(\.id))
+        let preferredGenres = Set(history.topGenres(limit: 4).map(\.genre))
+        let seedGenres = ListeningHistoryStore.detectGenres(for: seed)
+
+        let primaryArtist = seed.artists.first?.name.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let expansionQuery: String
+        if !primaryArtist.isEmpty, primaryArtist != "Nghệ sĩ không rõ", primaryArtist != "Unknown Artist" {
+            if let genre = seedGenres.first {
+                expansionQuery = "\(primaryArtist) \(genre.rawValue)"
+            } else {
+                expansionQuery = "\(primaryArtist) \(seed.title)"
+            }
+        } else {
+            expansionQuery = seed.title
+        }
+
+        async let radioTask: [Track] = (try? await InnerTubeClient.shared.fetchRadio(videoId: seed.id, limit: 25)) ?? []
+        async let expandedTask: [Track] = (try? await InnerTubeClient.shared.searchAllAudioCandidates(query: expansionQuery)) ?? []
+
+        let radioRaw = await radioTask
+        let expandedRaw = await expandedTask
+
+        let radio = hideExplicit ? radioRaw.filter { !$0.isExplicit } : radioRaw
+        let expanded = hideExplicit ? expandedRaw.filter { !$0.isExplicit } : expandedRaw
+
+        return Self.rankSpotifyStyleQueue(
+            seed: seed,
+            radioTracks: radio,
+            expandedTracks: expanded,
+            recentHistoryIds: recentIds,
+            preferredGenres: preferredGenres,
+            excluding: existingIds,
+            dislikedIds: dislikedIds,
+            limit: 20
+        )
+    }
+
+    /// Pure Spotify-style candidate ranker:
+    /// 1) Never filters out remixes, covers, live, or acoustic edits.
+    /// 2) Combines collaborative radio order + expanded audio search consensus + genre/vibe affinity + freshness decay.
+    /// 3) Enforces artist diversity so consecutive Up Next songs avoid repeating the same artist when alternatives exist.
+    nonisolated static func rankSpotifyStyleQueue(
+        seed: Track,
+        radioTracks: [Track],
+        expandedTracks: [Track],
+        recentHistoryIds: Set<String>,
+        preferredGenres: Set<MusicGenre>,
+        excluding: Set<String>,
+        dislikedIds: Set<String>,
+        limit: Int = 20
+    ) -> [Track] {
+        let blocked = excluding.union(dislikedIds).union([seed.id])
+        let seedGenres = Set(ListeningHistoryStore.detectGenres(for: seed))
+        let seedIsRemixOrCover = isRemixOrCoverVariant(seed.title)
+
+        var tracksById: [String: Track] = [:]
+        var scores: [String: Double] = [:]
+        var inRadio = Set<String>()
+
+        for (idx, track) in radioTracks.enumerated() where !track.id.isEmpty && !blocked.contains(track.id) {
+            if tracksById[track.id] == nil {
+                tracksById[track.id] = track
+                scores[track.id] = max(35.0, 100.0 - Double(idx) * 2.4)
+                inRadio.insert(track.id)
+            }
+        }
+
+        for (idx, track) in expandedTracks.enumerated() where !track.id.isEmpty && !blocked.contains(track.id) {
+            if inRadio.contains(track.id) {
+                // Appears in both collaborative radio and expanded search -> strong relevance boost
+                scores[track.id, default: 0] += 18.0
+            } else if tracksById[track.id] == nil {
+                tracksById[track.id] = track
+                scores[track.id] = max(25.0, 72.0 - Double(idx) * 1.8)
+            }
+        }
+
+        guard !tracksById.isEmpty else { return [] }
+
+        // Apply vibe/genre affinity and soft recency decay (never drop remixes/covers)
+        for (id, track) in tracksById {
+            var score = scores[id] ?? 0
+            let trackGenres = Set(ListeningHistoryStore.detectGenres(for: track))
+            let seedOverlap = trackGenres.intersection(seedGenres).count
+            score += Double(min(seedOverlap, 2)) * 10.0
+
+            let tasteOverlap = trackGenres.intersection(preferredGenres).count
+            score += Double(min(tasteOverlap, 2)) * 6.0
+
+            if seedIsRemixOrCover && isRemixOrCoverVariant(track.title) {
+                score += 8.0
+            }
+            if recentHistoryIds.contains(id) {
+                score -= 14.0
+            }
+            scores[id] = score
+        }
+
+        // Greedy Spotify-style artist separation selection
+        var remaining = tracksById.values.sorted { a, b in
+            let sa = scores[a.id] ?? 0
+            let sb = scores[b.id] ?? 0
+            if sa != sb { return sa > sb }
+            return a.id < b.id
+        }
+
+        var selected: [Track] = []
+        var recentArtists: [String] = [normalizedPrimaryArtist(seed)].filter { !$0.isEmpty }
+
+        while selected.count < limit && !remaining.isEmpty {
+            let window2 = Set(recentArtists.suffix(2))
+            let lastArtist = recentArtists.last
+
+            let pickIndex: Int
+            if let idx = remaining.firstIndex(where: {
+                let artist = normalizedPrimaryArtist($0)
+                return artist.isEmpty || !window2.contains(artist)
+            }) {
+                pickIndex = idx
+            } else if let lastArtist, let idx = remaining.firstIndex(where: {
+                normalizedPrimaryArtist($0) != lastArtist
+            }) {
+                pickIndex = idx
+            } else {
+                pickIndex = 0
+            }
+
+            let chosen = remaining.remove(at: pickIndex)
+            selected.append(chosen)
+            let artist = normalizedPrimaryArtist(chosen)
+            if !artist.isEmpty {
+                recentArtists.append(artist)
+            }
+        }
+
+        return selected
+    }
+
+    nonisolated private static func normalizedPrimaryArtist(_ track: Track) -> String {
+        let raw = (track.artists.first?.name ?? track.artistLine)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        if raw.isEmpty || raw == "nghệ sĩ không rõ" || raw == "unknown artist" {
+            return ""
+        }
+        return raw
+    }
+
+    nonisolated private static func isRemixOrCoverVariant(_ title: String) -> Bool {
+        let lower = title.lowercased()
+        let markers = ["remix", "cover", "lofi", "lo-fi", "sped up", "slowed", "mashup", "acoustic", "live", "mix", "drill", "vinahouse"]
+        return markers.contains { lower.contains($0) }
+    }
+
     // MARK: - Cross-Playlist Exclusive Track Allocator
 
     struct PlaylistCandidate: Sendable {

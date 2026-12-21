@@ -8,6 +8,7 @@ struct SettingsView: View {
     @Environment(SettingsStore.self) private var settings
     @Environment(ListeningHistoryStore.self) private var history
     @Environment(RecommendationEngine.self) private var recommendations
+    @Environment(NetworkMonitor.self) private var networkMonitor
     @Environment(\.dismiss) private var dismiss
 
     @State private var searchText = ""
@@ -77,8 +78,59 @@ struct SettingsView: View {
                 }
 
                 // MARK: - Âm thanh & Bộ chỉnh âm
-                if matches("âm thanh bộ chỉnh âm equalizer tốc độ hẹn giờ ngủ chuẩn hóa eq") {
+                if matches("âm thanh chất lượng thấp trung bình cao tiết kiệm dữ liệu di động 4g 5g bộ chỉnh âm equalizer tốc độ hẹn giờ ngủ chuẩn hóa eq") {
                     Section("Âm thanh & Bộ chỉnh âm") {
+                        VStack(alignment: .leading, spacing: 10) {
+                            HStack {
+                                Text("Chất lượng âm thanh")
+                                    .font(.body.weight(.medium))
+                                Spacer()
+                                Text(settings.audioQuality.rawValue)
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(settings.accentColor)
+                            }
+
+                            Picker("Chất lượng âm thanh", selection: $settings.audioQuality) {
+                                ForEach(AudioQuality.allCases) { quality in
+                                    Text(quality.rawValue).tag(quality)
+                                }
+                            }
+                            .pickerStyle(.segmented)
+
+                            Text("\(settings.audioQuality.subtitle) · Thay đổi sẽ áp dụng cho bài hát tiếp theo.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(.vertical, 4)
+
+                        settingToggle(
+                            title: "Chế độ tiết kiệm dữ liệu",
+                            subtitle: "Giảm chất lượng phát bài hát tiếp theo xuống mức Thấp để tiết kiệm dung lượng mạng.",
+                            isOn: $settings.dataSaverEnabled
+                        )
+
+                        settingToggle(
+                            title: "Tự động mức Thấp khi dùng dữ liệu di động",
+                            subtitle: "Tự chuyển chất lượng âm thanh về Thấp khi phát qua 4G/5G.",
+                            isOn: $settings.lowQualityOnCellular
+                        )
+
+                        HStack(spacing: 8) {
+                            Image(systemName: networkMonitor.isOnCellular ? "antenna.radiowaves.left.and.right" : "wifi")
+                                .font(.subheadline)
+                                .foregroundStyle(settings.accentColor)
+                            Text(networkMonitor.isOnCellular ? "Đang dùng dữ liệu di động (4G/5G)" : "Đang kết nối Wi-Fi")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Text("Bài tới: \(settings.effectiveAudioQuality.rawValue)")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.white.opacity(0.9))
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(.white.opacity(0.12), in: Capsule())
+                        }
+
                         settingToggle(
                             title: "Chuẩn hóa âm lượng",
                             subtitle: "Giữ âm lượng đồng đều hơn giữa các bài hát.",

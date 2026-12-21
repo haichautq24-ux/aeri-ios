@@ -374,7 +374,7 @@ struct NowPlayingView: View {
         if let rem = player.sleepTimerRemainingSeconds {
             return "NGỦ \(Track.formatTime(Double(rem)))"
         }
-        return downloads.isDownloaded(track.id) ? "OFFLINE M4A" : "AAC · HLS"
+        return downloads.isDownloaded(track.id) ? "OFFLINE M4A" : player.currentStreamQuality.badgeLabel
     }
 }
 

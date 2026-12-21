@@ -152,7 +152,7 @@ struct SearchView: View {
                         ForEach(Array(suggestions.instantSongs.enumerated()), id: \.element.id) { idx, track in
                             Button {
                                 searchHistory.recordTappedSong(track)
-                                player.play(track: track, inQueue: suggestions.instantSongs)
+                                player.play(track: track)
                             } label: {
                                 HStack(spacing: 12) {
                                     ArtworkImage(url: track.highResArtworkURL ?? track.thumbnailURL, size: 48, cornerRadius: 8)
@@ -280,7 +280,7 @@ struct SearchView: View {
                         HStack(spacing: 12) {
                             Button {
                                 searchHistory.recordTappedSong(track)
-                                player.play(track: track, inQueue: searchHistory.recentTracks)
+                                player.play(track: track)
                             } label: {
                                 HStack(spacing: 12) {
                                     ArtworkImage(url: track.highResArtworkURL ?? track.thumbnailURL, size: 46, cornerRadius: 8)
@@ -392,7 +392,7 @@ struct SearchView: View {
                     ForEach(Array(list.enumerated()), id: \.element.id) { idx, track in
                         TrackRowView(track: track) {
                             searchHistory.recordTappedSong(track)
-                            player.play(track: track, inQueue: visibleSongs)
+                            player.play(track: track)
                         }
                         if idx < list.count - 1 {
                             Divider().background(.white.opacity(0.1)).padding(.leading, 60)
@@ -507,7 +507,7 @@ struct SearchView: View {
             async let suggPair = try? InnerTubeClient.shared.fetchSearchSuggestions(input: capturedQuery)
             async let quickSongs: [Track] = {
                 guard capturedQuery.count >= 2 else { return [] }
-                return (try? await InnerTubeClient.shared.searchSongsOnly(query: capturedQuery)) ?? []
+                return (try? await InnerTubeClient.shared.searchAllAudioCandidates(query: capturedQuery)) ?? []
             }()
 
             let resolvedSugg = await suggPair

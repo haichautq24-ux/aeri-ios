@@ -176,4 +176,53 @@ final class CoreParserTests: XCTestCase {
         list = SearchHistoryStore.updatedHistory(list, with: t3, maxCount: 2)
         XCTAssertEqual(list.map(\.id), ["s3", "s1"])
     }
+
+    func testEffectiveAudioQualityWithDataSaverAndCellular() {
+        XCTAssertEqual(
+            SettingsStore.resolveEffectiveQuality(preferred: .high, dataSaver: false, lowOnCellular: true, isOnCellular: false),
+            .high
+        )
+        XCTAssertEqual(
+            SettingsStore.resolveEffectiveQuality(preferred: .medium, dataSaver: false, lowOnCellular: true, isOnCellular: false),
+            .medium
+        )
+        XCTAssertEqual(
+            SettingsStore.resolveEffectiveQuality(preferred: .high, dataSaver: true, lowOnCellular: false, isOnCellular: false),
+            .low
+        )
+        XCTAssertEqual(
+            SettingsStore.resolveEffectiveQuality(preferred: .high, dataSaver: false, lowOnCellular: true, isOnCellular: true),
+            .low
+        )
+        XCTAssertEqual(
+            SettingsStore.resolveEffectiveQuality(preferred: .high, dataSaver: false, lowOnCellular: false, isOnCellular: true),
+            .high
+        )
+    }
+
+    func testSpotifyStyleNextTrackRankingKeepsRemixesAndSeparatesArtists() {
+        let seed = Track(id: "seed", title: "Em Đừng Khóc Nhé", artists: [ArtistLink(name: "Artist A", browseId: nil)])
+        let sameArtist1 = Track(id: "a1", title: "Track A1", artists: [ArtistLink(name: "Artist A", browseId: nil)])
+        let remixTrack = Track(id: "r1", title: "Em Đừng Khóc Nhé (Zenkey Remix)", artists: [ArtistLink(name: "DJ Zenkey", browseId: nil)])
+        let coverTrack = Track(id: "c1", title: "Nơi Này Có Anh (Acoustic Cover)", artists: [ArtistLink(name: "Singer C", browseId: nil)])
+        let disliked = Track(id: "d1", title: "Disliked Song", artists: [ArtistLink(name: "Artist D", browseId: nil)])
+
+        let ranked = RecommendationEngine.rankSpotifyStyleQueue(
+            seed: seed,
+            radioTracks: [sameArtist1, remixTrack, disliked],
+            expandedTracks: [remixTrack, coverTrack],
+            recentHistoryIds: [],
+            preferredGenres: [.vpop, .ballad],
+            excluding: [],
+            dislikedIds: ["d1"],
+            limit: 10
+        )
+
+        let ids = ranked.map(\.id)
+        XCTAssertTrue(ids.contains("r1"), "Remix tracks must not be filtered out")
+        XCTAssertTrue(ids.contains("c1"), "Cover tracks must not be filtered out")
+        XCTAssertFalse(ids.contains("d1"), "Disliked tracks must be excluded")
+        XCTAssertFalse(ids.contains("seed"), "Seed track must not repeat immediately")
+        XCTAssertNotEqual(ranked.first?.artists.first?.name, "Artist A", "Slot #1 should prefer a different artist than the seed when available")
+    }
 }

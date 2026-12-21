@@ -301,6 +301,73 @@ struct StreamSource: Sendable {
     let itag: Int
     let durationSeconds: Double?
     let userAgent: String
+    let appliedQuality: AudioQuality
+
+    init(
+        url: URL,
+        isHLS: Bool,
+        itag: Int,
+        durationSeconds: Double?,
+        userAgent: String,
+        appliedQuality: AudioQuality = .high
+    ) {
+        self.url = url
+        self.isHLS = isHLS
+        self.itag = itag
+        self.durationSeconds = durationSeconds
+        self.userAgent = userAgent
+        self.appliedQuality = appliedQuality
+    }
+}
+
+enum AudioQuality: String, CaseIterable, Identifiable, Codable, Sendable {
+    case low = "Thấp"
+    case medium = "Trung bình"
+    case high = "Cao"
+
+    var id: String { rawValue }
+
+    var subtitle: String {
+        switch self {
+        case .low: return "Tiết kiệm dữ liệu (~48 kbps)"
+        case .medium: return "Cân bằng (~128 kbps)"
+        case .high: return "Chất lượng cao nhất (tối đa ~256 kbps)"
+        }
+    }
+
+    var badgeLabel: String {
+        switch self {
+        case .low: return "AAC · THẤP"
+        case .medium: return "AAC · 128K"
+        case .high: return "AAC · CAO"
+        }
+    }
+
+    /// Peak bitrate hint for iOS AVPlayerItem (0 = unlimited).
+    var preferredPeakBitRate: Double {
+        switch self {
+        case .low: return 64_000
+        case .medium: return 144_000
+        case .high: return 0
+        }
+    }
+
+    /// Preferred YouTube AAC itag order for direct streams.
+    var preferredAACItags: [Int] {
+        switch self {
+        case .low: return [139, 140]
+        case .medium: return [140, 139]
+        case .high: return [141, 140, 139]
+        }
+    }
+
+    /// Preferred HLS audio group ID (`233` = HE-AAC ~48kbps, `234` = AAC-LC ~128kbps).
+    var preferredHLSGroup: String {
+        switch self {
+        case .low: return "233"
+        case .medium, .high: return "234"
+        }
+    }
 }
 
 struct LyricWord: Identifiable, Hashable, Codable, Sendable {

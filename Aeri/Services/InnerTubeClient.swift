@@ -250,15 +250,19 @@ actor InnerTubeClient {
 
     // MARK: - Audio Stream Resolution (VISIONOS + HLS + IOS_PRODUCER)
 
-    /// Resolves an iOS AVPlayer-compatible audio stream (prefers HLS audio itag 234 or AAC-LC itag 140/139).
-    func resolvePlayableStream(videoId: String) async throws -> StreamSource {
+    /// Resolves an iOS AVPlayer-compatible audio stream honoring the requested AudioQuality
+    /// (Low = itag 139 / HLS 233 ~48kbps, Medium = itag 140 / HLS 234 ~128kbps, High = best available).
+    func resolvePlayableStream(videoId: String, quality: AudioQuality = .high) async throws -> StreamSource {
         let cfg = await ensureWebConfig()
         do {
             let resp = try await fetchPlayer(videoId: videoId, visitorData: cfg.visitorData, client: .visionOS)
-            if let hls = await pickHLSStream(from: resp, userAgent: Self.visionOSUA) {
+            if quality == .low, let lowAAC = pickAACStream(from: resp, userAgent: Self.visionOSUA, quality: .low) {
+                return lowAAC
+            }
+            if let hls = await pickHLSStream(from: resp, userAgent: Self.visionOSUA, quality: quality) {
                 return hls
             }
-            if let aac = pickAACStream(from: resp, userAgent: Self.visionOSUA) {
+            if let aac = pickAACStream(from: resp, userAgent: Self.visionOSUA, quality: quality) {
                 return aac
             }
         } catch {
@@ -266,24 +270,24 @@ actor InnerTubeClient {
         }
 
         let producerResp = try await fetchPlayer(videoId: videoId, visitorData: cfg.visitorData, client: .iosProducer)
-        if let aac = pickAACStream(from: producerResp, userAgent: Self.iosProducerUA) {
+        if let aac = pickAACStream(from: producerResp, userAgent: Self.iosProducerUA, quality: quality) {
             return aac
         }
-        if let hls = await pickHLSStream(from: producerResp, userAgent: Self.iosProducerUA) {
+        if let hls = await pickHLSStream(from: producerResp, userAgent: Self.iosProducerUA, quality: quality) {
             return hls
         }
         throw InnerTubeError.noAudioStream
     }
 
-    /// Resolves a direct downloadable AAC (.m4a) URL (itag 140 preferred, 139 fallback).
-    func resolveDownloadableAAC(videoId: String) async throws -> StreamSource {
+    /// Resolves a direct downloadable AAC (.m4a) URL honoring the requested quality.
+    func resolveDownloadableAAC(videoId: String, quality: AudioQuality = .high) async throws -> StreamSource {
         let cfg = await ensureWebConfig()
         if let resp = try? await fetchPlayer(videoId: videoId, visitorData: cfg.visitorData, client: .visionOS),
-           let aac = pickAACStream(from: resp, userAgent: Self.visionOSUA) {
+           let aac = pickAACStream(from: resp, userAgent: Self.visionOSUA, quality: quality) {
             return aac
         }
         let producerResp = try await fetchPlayer(videoId: videoId, visitorData: cfg.visitorData, client: .iosProducer)
-        if let aac = pickAACStream(from: producerResp, userAgent: Self.iosProducerUA) {
+        if let aac = pickAACStream(from: producerResp, userAgent: Self.iosProducerUA, quality: quality) {
             return aac
         }
         throw InnerTubeError.noAudioStream
@@ -396,7 +400,7 @@ actor InnerTubeClient {
         return json
     }
 
-    private func pickHLSStream(from resp: [String: Any], userAgent: String) async -> StreamSource? {
+    private func pickHLSStream(from resp: [String: Any], userAgent: String, quality: AudioQuality) async -> StreamSource? {
         guard let masterString = resp.dict("streamingData")?.string("hlsManifestUrl"),
               let masterURL = URL(string: masterString) else {
             return nil
@@ -410,16 +414,31 @@ actor InnerTubeClient {
         var req = URLRequest(url: masterURL)
         req.setValue(userAgent, forHTTPHeaderField: "User-Agent")
         if let (data, _) = try? await http.data(for: req),
-           let masterText = String(data: data, encoding: .utf8),
-           let audioMediaURI = Self.parseHLSAudioPlaylist(master: masterText, group: "234", preferredTrackId: originalTrackId),
-           let mediaURL = URL(string: audioMediaURI) {
-            return StreamSource(
-                url: mediaURL,
-                isHLS: true,
-                itag: 234,
-                durationSeconds: durationMs.map { $0 / 1000.0 },
-                userAgent: userAgent
-            )
+           let masterText = String(data: data, encoding: .utf8) {
+            let preferredGroup = quality.preferredHLSGroup
+            let fallbackGroup = (preferredGroup == "233") ? "234" : "233"
+            if let uri = Self.parseHLSAudioPlaylist(master: masterText, group: preferredGroup, preferredTrackId: originalTrackId),
+               let mediaURL = URL(string: uri) {
+                return StreamSource(
+                    url: mediaURL,
+                    isHLS: true,
+                    itag: Int(preferredGroup) ?? 234,
+                    durationSeconds: durationMs.map { $0 / 1000.0 },
+                    userAgent: userAgent,
+                    appliedQuality: quality
+                )
+            }
+            if let uri = Self.parseHLSAudioPlaylist(master: masterText, group: fallbackGroup, preferredTrackId: originalTrackId),
+               let mediaURL = URL(string: uri) {
+                return StreamSource(
+                    url: mediaURL,
+                    isHLS: true,
+                    itag: Int(fallbackGroup) ?? 234,
+                    durationSeconds: durationMs.map { $0 / 1000.0 },
+                    userAgent: userAgent,
+                    appliedQuality: quality
+                )
+            }
         }
 
         return StreamSource(
@@ -427,13 +446,14 @@ actor InnerTubeClient {
             isHLS: true,
             itag: 234,
             durationSeconds: durationMs.map { $0 / 1000.0 },
-            userAgent: userAgent
+            userAgent: userAgent,
+            appliedQuality: quality
         )
     }
 
-    private func pickAACStream(from resp: [String: Any], userAgent: String) -> StreamSource? {
+    private func pickAACStream(from resp: [String: Any], userAgent: String, quality: AudioQuality) -> StreamSource? {
         let formats = resp.dict("streamingData")?.array("adaptiveFormats") ?? []
-        for itag in [140, 139] {
+        for itag in quality.preferredAACItags {
             if let fmt = Self.pickOriginalFormat(formats: formats, itag: itag),
                let urlStr = fmt.string("url"),
                let url = URL(string: urlStr) {
@@ -443,7 +463,8 @@ actor InnerTubeClient {
                     isHLS: false,
                     itag: itag,
                     durationSeconds: durMs.map { $0 / 1000.0 },
-                    userAgent: userAgent
+                    userAgent: userAgent,
+                    appliedQuality: quality
                 )
             }
         }
@@ -668,6 +689,11 @@ actor InnerTubeClient {
             body: ["query": trimmed, "params": "EgWKAQIIAWoQEAMQBBAJEAoQBRAREBAQFQ%3D%3D"],
             authenticated: true
         )
+        async let videosJSON = callWebRemix(
+            endpoint: "search",
+            body: ["query": trimmed, "params": "EgWKAQIQAWoQEAMQBBAJEAoQBRAREBAQFQ%3D%3D"],
+            authenticated: true
+        )
         async let albumsJSON = callWebRemix(
             endpoint: "search",
             body: ["query": trimmed, "params": "EgWKAQIYAWoQEAMQBBAJEAoQBRAREBAQFQ%3D%3D"],
@@ -688,9 +714,14 @@ actor InnerTubeClient {
         if let lead = try? await leadJSON {
             result.topResult = Self.parseTopSearchResult(lead)
         }
+        var combinedSongs: [Track] = []
         if let songs = try? await songsJSON {
-            result.songs = Self.extractSearchRows(songs).compactMap { Self.parseListItemTrack($0) }
+            combinedSongs.append(contentsOf: Self.extractSearchRows(songs).compactMap { Self.parseListItemTrack($0) })
         }
+        if let videos = try? await videosJSON {
+            combinedSongs.append(contentsOf: Self.extractSearchRows(videos).compactMap { Self.parseListItemTrack($0) })
+        }
+        result.songs = RecommendationEngine.deduplicateTracks(combinedSongs)
         if let albums = try? await albumsJSON {
             result.albums = Self.extractSearchRows(albums).compactMap { Self.parseListItemCard($0) }
         }
@@ -870,14 +901,41 @@ actor InnerTubeClient {
         return rows.compactMap { Self.parseListItemCard($0) }
     }
 
+    /// Searches both Songs and Videos (remixes, covers, live edits) without filtering out remixes or covers.
+    func searchAllAudioCandidates(query: String) async throws -> [Track] {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
+
+        async let songsJSON = callWebRemix(
+            endpoint: "search",
+            body: ["query": trimmed, "params": "EgWKAQIIAWoQEAMQBBAJEAoQBRAREBAQFQ%3D%3D"],
+            authenticated: true
+        )
+        async let videosJSON = callWebRemix(
+            endpoint: "search",
+            body: ["query": trimmed, "params": "EgWKAQIQAWoQEAMQBBAJEAoQBRAREBAQFQ%3D%3D"],
+            authenticated: true
+        )
+
+        var combined: [Track] = []
+        if let s = try? await songsJSON {
+            combined.append(contentsOf: Self.extractSearchRows(s).compactMap { Self.parseListItemTrack($0) })
+        }
+        if let v = try? await videosJSON {
+            combined.append(contentsOf: Self.extractSearchRows(v).compactMap { Self.parseListItemTrack($0) })
+        }
+        return RecommendationEngine.deduplicateTracks(combined)
+    }
+
     // MARK: - Radio / Autoplay & Like
 
-    func fetchRadio(videoId: String, limit: Int = 20) async throws -> [Track] {
+    /// Fetches radio queue for `videoId` keeping ALL tracks (including remixes, covers, and live performances).
+    func fetchRadio(videoId: String, limit: Int = 25) async throws -> [Track] {
         let body: [String: Any] = [
             "playlistId": "RDAMVM\(videoId)",
             "params": "wAEB8gECeAE%3D",
             "enablePersistentPlaylistPanel": true,
-            "isAudioOnly": true,
+            "isAudioOnly": false,
             "tunerSettingValue": "AUTOMIX_SETTING_NORMAL"
         ]
         let json = try await callWebRemix(endpoint: "next", body: body, authenticated: true)
