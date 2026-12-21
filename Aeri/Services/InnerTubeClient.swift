@@ -503,6 +503,27 @@ actor InnerTubeClient {
         return Self.parseHome(json)
     }
 
+    /// Loads additional Home shelves via InnerTube continuation token (`ytm-rs/src/ytm.rs:home_more`).
+    func fetchHomeMore(continuation token: String) async throws -> HomeFeed {
+        let json = try await callWebRemix(endpoint: "browse", body: ["continuation": token], authenticated: true)
+        let sec = json.dict("continuationContents")?.dict("sectionListContinuation")
+        let shelves = Self.parseShelves(sec?.array("contents") ?? [])
+        let nextToken = Self.extractContinuationToken(from: sec)
+        return HomeFeed(chips: [], shelves: shelves, continuation: nextToken)
+    }
+
+    /// Lightweight single-endpoint song search used by RecommendationEngine for genre Mixes.
+    func searchSongsOnly(query: String) async throws -> [Track] {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
+        let json = try await callWebRemix(
+            endpoint: "search",
+            body: ["query": trimmed, "params": "EgWKAQIIAWoQEAMQBBAJEAoQBRAREBAQFQ%3D%3D"],
+            authenticated: true
+        )
+        return Self.extractSearchRows(json).compactMap { Self.parseListItemTrack($0) }
+    }
+
     func fetchExplore() async throws -> HomeFeed {
         let json = try await callWebRemix(endpoint: "browse", body: ["browseId": "FEmusic_explore"], authenticated: true)
         return Self.parseHome(json)
@@ -623,7 +644,16 @@ actor InnerTubeClient {
         }
 
         let shelves = parseShelves(sectionList?.array("contents") ?? [])
-        return HomeFeed(chips: chips, shelves: shelves)
+        let nextToken = extractContinuationToken(from: sectionList)
+        return HomeFeed(chips: chips, shelves: shelves, continuation: nextToken)
+    }
+
+    private static func extractContinuationToken(from sectionList: [String: Any]?) -> String? {
+        sectionList?
+            .array("continuations")
+            .first?
+            .dict("nextContinuationData")?
+            .string("continuation")
     }
 
     // MARK: - Search
@@ -898,6 +928,9 @@ actor InnerTubeClient {
         case let .mood(_, params):
             isRound = false
             cardId = "mood-\(params)"
+        case let .autoPlaylist(id):
+            isRound = false
+            cardId = "auto-\(id)"
         }
         return MediaCard(id: cardId, title: title, subtitle: subtitle, thumbnailURL: thumb, isRound: isRound, target: target)
     }
@@ -996,6 +1029,7 @@ actor InnerTubeClient {
         case let .playlist(b): isRound = false; id = "playlist-\(b)"
         case let .song(t): isRound = false; id = "song-\(t.id)"
         case let .mood(_, p): isRound = false; id = "mood-\(p)"
+        case let .autoPlaylist(p): isRound = false; id = "auto-\(p)"
         }
         return MediaCard(id: id, title: title, subtitle: subtitle, thumbnailURL: thumb, isRound: isRound, target: target)
     }

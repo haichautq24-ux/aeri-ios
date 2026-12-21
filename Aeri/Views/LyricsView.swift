@@ -236,6 +236,7 @@ private struct KaraokeWordSpan: View {
         }
         .scaleEffect(wordScale)
         .offset(y: liftY)
+        .drawingGroup()
     }
 }
 

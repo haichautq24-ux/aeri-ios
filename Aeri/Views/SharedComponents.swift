@@ -342,6 +342,106 @@ struct SystemVolumeSlider: UIViewRepresentable {
     func updateUIView(_ uiView: MPVolumeView, context: Context) {}
 }
 
+/// Auto-generated genre/artist Mix playlist card with 2x2 artwork collage + signature genre gradient overlay.
+struct AutoPlaylistCardTile: View {
+    let playlist: AutoPlaylist
+    var width: CGFloat = 158
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            ZStack(alignment: .bottomLeading) {
+                AutoPlaylistArtworkCollage(playlist: playlist, size: width, cornerRadius: 14)
+
+                LinearGradient(
+                    colors: [
+                        playlist.gradientColors.first?.opacity(0.18) ?? .clear,
+                        playlist.gradientColors.last?.opacity(0.75) ?? .black.opacity(0.75),
+                        .black.opacity(0.86)
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+
+                VStack(alignment: .leading, spacing: 3) {
+                    if let genre = playlist.genre {
+                        HStack(spacing: 4) {
+                            Image(systemName: genre.symbolName)
+                                .font(.system(size: 9, weight: .bold))
+                            Text(genre.rawValue.uppercased())
+                                .font(.system(size: 9, weight: .heavy))
+                                .tracking(0.6)
+                        }
+                        .foregroundStyle(.white.opacity(0.9))
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2.5)
+                        .background(.white.opacity(0.20), in: Capsule())
+                    }
+
+                    Text(playlist.title)
+                        .font(.subheadline.bold())
+                        .foregroundStyle(.white)
+                        .lineLimit(2)
+                }
+                .padding(11)
+            }
+            .frame(width: width, height: width)
+            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .strokeBorder(.white.opacity(0.14), lineWidth: 0.6)
+            }
+            .shadow(color: .black.opacity(0.28), radius: 10, y: 5)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(playlist.title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                Text(playlist.subtitle)
+                    .font(.caption)
+                    .foregroundStyle(.white.opacity(0.66))
+                    .lineLimit(1)
+            }
+        }
+        .frame(width: width)
+    }
+}
+
+struct AutoPlaylistArtworkCollage: View {
+    let playlist: AutoPlaylist
+    let size: CGFloat
+    var cornerRadius: CGFloat = 14
+
+    var body: some View {
+        let urls = playlist.coverURLs
+        Group {
+            if urls.count >= 4 {
+                let half = size / 2
+                VStack(spacing: 0) {
+                    HStack(spacing: 0) {
+                        ArtworkImage(url: urls[0], size: half, cornerRadius: 0)
+                        ArtworkImage(url: urls[1], size: half, cornerRadius: 0)
+                    }
+                    HStack(spacing: 0) {
+                        ArtworkImage(url: urls[2], size: half, cornerRadius: 0)
+                        ArtworkImage(url: urls[3], size: half, cornerRadius: 0)
+                    }
+                }
+            } else if let first = urls.first {
+                ArtworkImage(url: first, size: size, cornerRadius: cornerRadius)
+            } else {
+                LinearGradient(
+                    colors: playlist.gradientColors,
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+            }
+        }
+        .frame(width: size, height: size)
+        .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+    }
+}
+
 extension View {
     func withBrowseDestinations() -> some View {
         navigationDestination(for: BrowseTarget.self) { target in
@@ -354,6 +454,8 @@ extension View {
                 ArtistDetailView(id: id)
             case let .mood(title, params):
                 MoodDetailView(title: title, params: params)
+            case let .autoPlaylist(id):
+                AutoPlaylistDetailView(playlistId: id)
             case .song:
                 EmptyView()
             }

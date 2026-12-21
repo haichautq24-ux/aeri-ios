@@ -5,6 +5,7 @@ struct LibraryView: View {
     @Environment(DownloadManager.self) private var downloads
     @Environment(SessionStore.self) private var sessionStore
     @Environment(SettingsStore.self) private var settings
+    @Environment(ListeningHistoryStore.self) private var history
 
     @State private var showLoginSheet = false
     @State private var playlists: [MediaCard] = []
@@ -54,6 +55,13 @@ struct LibraryView: View {
                         DownloadedTracksView()
                     } label: {
                         categoryRow(title: "Đã tải xuống (.m4a)", systemImage: "arrow.down.circle.fill", count: downloads.downloads.count)
+                    }
+                    Divider().background(.white.opacity(0.12)).padding(.leading, 52)
+
+                    NavigationLink {
+                        ListeningHistoryView()
+                    } label: {
+                        categoryRow(title: "Lịch sử nghe", systemImage: "clock.arrow.circlepath", count: history.entries.count)
                     }
                 }
                 .padding(.horizontal, 14)
@@ -361,5 +369,123 @@ private struct DownloadedTracksView: View {
         .scrollContentBackground(.hidden)
         .aeriBackdrop()
         .navigationTitle("Đã tải xuống")
+    }
+}
+
+private struct ListeningHistoryView: View {
+    @Environment(AudioPlayerManager.self) private var player
+    @Environment(ListeningHistoryStore.self) private var history
+    @Environment(SettingsStore.self) private var settings
+
+    var body: some View {
+        List {
+            if !history.entries.isEmpty {
+                Section {
+                    let topGenres = history.topGenres(limit: 5)
+                    if !topGenres.isEmpty {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) {
+                                ForEach(topGenres, id: \.genre.id) { item in
+                                    Label(item.genre.rawValue, systemImage: item.genre.symbolName)
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(.white)
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 6)
+                                        .background(
+                                            LinearGradient(
+                                                colors: item.genre.gradientColors,
+                                                startPoint: .leading,
+                                                endPoint: .trailing
+                                            ),
+                                            in: Capsule()
+                                        )
+                                }
+                            }
+                        }
+                        .listRowBackground(Color.clear)
+                        .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
+                    }
+
+                    HStack(spacing: 12) {
+                        Button {
+                            player.playQueue(history.recentTracks(limit: 40), startAt: 0, shuffle: false)
+                        } label: {
+                            Label("Phát gần đây", systemImage: "play.fill")
+                                .font(.headline)
+                                .foregroundStyle(settings.accentColor)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 12)
+                                .background(settings.accentColor.opacity(0.16), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+
+                        Button {
+                            player.playQueue(history.recentTracks(limit: 40), startAt: 0, shuffle: true)
+                        } label: {
+                            Label("Trộn bài", systemImage: "shuffle")
+                                .font(.headline)
+                                .foregroundStyle(settings.accentColor)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 12)
+                                .background(settings.accentColor.opacity(0.16), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
+                    .listRowBackground(Color.clear)
+                }
+
+                Section("Bài hát đã nghe (\(history.entries.count))") {
+                    ForEach(history.entries) { entry in
+                        VStack(alignment: .leading, spacing: 4) {
+                            TrackRowView(track: entry.track) {
+                                player.play(track: entry.track, inQueue: history.recentTracks(limit: 40))
+                            }
+                            HStack(spacing: 6) {
+                                Text("\(entry.playCount) lượt nghe")
+                                    .font(.caption2)
+                                    .foregroundStyle(.white.opacity(0.55))
+                                ForEach(entry.genres) { genre in
+                                    Text(genre.rawValue)
+                                        .font(.system(size: 10, weight: .semibold))
+                                        .foregroundStyle(.white.opacity(0.85))
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(.white.opacity(0.12), in: Capsule())
+                                }
+                            }
+                            .padding(.leading, 60)
+                        }
+                        .listRowBackground(Color.white.opacity(0.06))
+                        .swipeActions(edge: .trailing) {
+                            Button("Xóa", role: .destructive) {
+                                history.removeEntry(videoId: entry.track.id)
+                            }
+                        }
+                    }
+                }
+            } else {
+                ContentUnavailableView(
+                    "Chưa có lịch sử nghe",
+                    systemImage: "clock.arrow.circlepath",
+                    description: Text("Hãy nghe vài bài hát để Aeri tự động học gu nhạc và tạo các Mix V-Pop, Ballad, Anime/OST riêng cho bạn.")
+                )
+                .listRowBackground(Color.clear)
+            }
+        }
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+        .aeriBackdrop()
+        .navigationTitle("Lịch sử nghe")
+        .toolbar {
+            if !history.entries.isEmpty {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Xóa tất cả", role: .destructive) {
+                        history.clearHistory()
+                    }
+                    .font(.subheadline)
+                }
+            }
+        }
     }
 }

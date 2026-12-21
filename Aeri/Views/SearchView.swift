@@ -220,7 +220,7 @@ struct SearchView: View {
         case let .song(track):
             Button { player.play(track: track) } label: { content }
                 .buttonStyle(.plain)
-        case .album, .playlist, .artist, .mood:
+        case .album, .playlist, .artist, .mood, .autoPlaylist:
             NavigationLink(value: card.target) { content }
                 .buttonStyle(.plain)
         }

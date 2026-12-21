@@ -328,6 +328,7 @@ final class AudioPlayerManager {
 
         loadArtwork(for: track)
         loadLyrics(for: track)
+        ListeningHistoryStore.shared.recordPlay(track: track)
 
         playTask = Task { [weak self] in
             guard let self else { return }
@@ -545,7 +546,8 @@ final class AudioPlayerManager {
     }
 
     private func installTimeObserver() {
-        let interval = CMTime(seconds: 0.1, preferredTimescale: 600)
+        // 60 Hz UI state updates while TimelineView reads livePlaybackTime() at native 120 Hz ProMotion
+        let interval = CMTime(seconds: 1.0 / 60.0, preferredTimescale: 600)
         timeObserver = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] time in
             Task { @MainActor [weak self] in
                 guard let self else { return }

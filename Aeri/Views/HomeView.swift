@@ -3,17 +3,22 @@ import SwiftUI
 struct HomeView: View {
     @Environment(AudioPlayerManager.self) private var player
     @Environment(SettingsStore.self) private var settings
+    @Environment(ListeningHistoryStore.self) private var history
+    @Environment(RecommendationEngine.self) private var recommendations
 
-    @State private var feed: HomeFeed?
+    @State private var chips: [HomeChip] = []
+    @State private var shelves: [MediaShelf] = []
+    @State private var continuationToken: String?
     @State private var selectedParams: String?
     @State private var isLoading = false
+    @State private var isLoadingMore = false
     @State private var errorMessage: String?
 
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 26) {
                 // Mood chips bar (Nạp năng lượng, Vui tươi, Thư giãn, Tập thể dục...)
-                if let chips = feed?.chips, !chips.isEmpty {
+                if !chips.isEmpty {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 8) {
                             ForEach(chips) { chip in
@@ -39,12 +44,23 @@ struct HomeView: View {
                     }
                 }
 
-                if isLoading && feed == nil {
+                // 1. Personalized sections generated directly from user's listening history
+                if selectedParams == nil {
+                    recentlyPlayedSection
+                    autoGenreMixesSection
+                    ForEach(Array(recommendations.personalizedShelves.enumerated()), id: \.element.id) { idx, pShelf in
+                        personalizedTrackSection(pShelf)
+                            .aeriArrive(index: idx, rise: 14)
+                    }
+                }
+
+                // 2. Live YouTube Music Home shelves + continuation pages
+                if isLoading && shelves.isEmpty {
                     ProgressView("Đang tải trang chủ...")
                         .tint(.white)
                         .frame(maxWidth: .infinity)
-                        .padding(.top, 90)
-                } else if let errorMessage, feed == nil {
+                        .padding(.top, 60)
+                } else if let errorMessage, shelves.isEmpty {
                     ContentUnavailableView {
                         Label("Không tải được Trang chủ", systemImage: "wifi.exclamationmark")
                     } description: {
@@ -55,11 +71,23 @@ struct HomeView: View {
                         }
                         .buttonStyle(.borderedProminent)
                     }
-                    .padding(.top, 40)
-                } else if let shelves = feed?.shelves {
+                    .padding(.top, 30)
+                } else {
                     ForEach(Array(shelves.enumerated()), id: \.element.id) { idx, shelf in
                         shelfSection(shelf)
-                            .aeriArrive(index: idx, rise: 18)
+                            .aeriArrive(index: min(idx, 6), rise: 16)
+                            .onAppear {
+                                if idx >= shelves.count - 2 {
+                                    Task { await loadMoreShelvesIfNeeded() }
+                                }
+                            }
+                    }
+
+                    if isLoadingMore {
+                        ProgressView()
+                            .tint(.white)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 16)
                     }
                 }
             }
@@ -73,12 +101,173 @@ struct HomeView: View {
             }
         }
         .refreshable {
+            recommendations.refreshIfNeeded(force: true)
             await loadHome(params: selectedParams)
         }
         .task(id: settings.contentLocale) {
+            recommendations.refreshIfNeeded()
             await loadHome(params: selectedParams)
         }
+        .onChange(of: history.historyVersion) { _, _ in
+            recommendations.refreshIfNeeded()
+        }
     }
+
+    // MARK: - Listening History & Personalized Mixes
+
+    @ViewBuilder
+    private var recentlyPlayedSection: some View {
+        let recent = history.recentTracks(limit: 12)
+        if !recent.isEmpty {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Nghe gần đây")
+                            .font(.title3.bold())
+                            .foregroundStyle(.white)
+                        Text("Từ lịch sử nghe nhạc của bạn")
+                            .font(.caption)
+                            .foregroundStyle(.white.opacity(0.6))
+                    }
+                    Spacer()
+                    Button {
+                        player.playQueue(recent, startAt: 0)
+                    } label: {
+                        Text("Phát tất cả")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .background(.white.opacity(0.14), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal)
+
+                ScrollView(.horizontal, showsIndicators: false) {
+                    LazyHStack(alignment: .top, spacing: 13) {
+                        ForEach(Array(recent.enumerated()), id: \.element.id) { idx, track in
+                            Button {
+                                player.play(track: track, inQueue: recent)
+                            } label: {
+                                VStack(alignment: .leading, spacing: 6) {
+                                    ZStack(alignment: .bottomTrailing) {
+                                        ArtworkImage(
+                                            url: track.highResArtworkURL ?? track.thumbnailURL,
+                                            size: 134,
+                                            cornerRadius: 12
+                                        )
+                                        .shadow(color: .black.opacity(0.24), radius: 8, y: 4)
+
+                                        Image(systemName: "play.fill")
+                                            .font(.caption2.bold())
+                                            .foregroundStyle(.black)
+                                            .frame(width: 26, height: 26)
+                                            .background(.white.opacity(0.92), in: Circle())
+                                            .padding(8)
+                                    }
+
+                                    Text(track.title)
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(.white)
+                                        .lineLimit(1)
+                                    Text(track.artistLine)
+                                        .font(.caption)
+                                        .foregroundStyle(.white.opacity(0.65))
+                                        .lineLimit(1)
+                                }
+                                .frame(width: 134)
+                            }
+                            .buttonStyle(.plain)
+                            .aeriArrive(index: idx, rise: 12)
+                        }
+                    }
+                    .padding(.horizontal)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var autoGenreMixesSection: some View {
+        if !recommendations.autoPlaylists.isEmpty {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Mix dành riêng cho bạn")
+                            .font(.title3.bold())
+                            .foregroundStyle(.white)
+                        Text("Tự động tạo theo các thể loại bạn đã nghe")
+                            .font(.caption)
+                            .foregroundStyle(.white.opacity(0.62))
+                    }
+                    Spacer()
+                    if recommendations.isGenerating {
+                        ProgressView()
+                            .tint(.white)
+                            .controlSize(.small)
+                    }
+                }
+                .padding(.horizontal)
+
+                ScrollView(.horizontal, showsIndicators: false) {
+                    LazyHStack(alignment: .top, spacing: 14) {
+                        ForEach(Array(recommendations.autoPlaylists.enumerated()), id: \.element.id) { idx, mix in
+                            NavigationLink(value: BrowseTarget.autoPlaylist(id: mix.id)) {
+                                AutoPlaylistCardTile(playlist: mix, width: 158)
+                            }
+                            .buttonStyle(.plain)
+                            .aeriArrive(index: idx, rise: 14)
+                        }
+                    }
+                    .padding(.horizontal)
+                }
+            }
+        } else if recommendations.isGenerating && !history.entries.isEmpty {
+            HStack(spacing: 10) {
+                ProgressView().tint(.white).controlSize(.small)
+                Text("Đang tạo Mix đề xuất theo lịch sử nghe của bạn...")
+                    .font(.caption)
+                    .foregroundStyle(.white.opacity(0.7))
+            }
+            .padding(.horizontal)
+        }
+    }
+
+    private func personalizedTrackSection(_ shelf: PersonalizedTrackShelf) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .center) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(shelf.title)
+                        .font(.title3.bold())
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                    if let sub = shelf.subtitle {
+                        Text(sub)
+                            .font(.caption)
+                            .foregroundStyle(.white.opacity(0.62))
+                    }
+                }
+                Spacer()
+                Button {
+                    player.playQueue(shelf.tracks, startAt: 0)
+                } label: {
+                    Text("Phát tất cả")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(.white.opacity(0.14), in: Capsule())
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.horizontal)
+
+            HorizontalTrackColumns(tracks: shelf.tracks)
+        }
+    }
+
+    // MARK: - Live YouTube Music Shelves
 
     @ViewBuilder
     private func shelfSection(_ shelf: MediaShelf) -> some View {
@@ -120,7 +309,7 @@ struct HomeView: View {
                                             MediaCardTile(card: card, width: 146)
                                         }
                                         .buttonStyle(.plain)
-                                    case .album, .playlist, .artist, .mood:
+                                    case .album, .playlist, .artist, .mood, .autoPlaylist:
                                         NavigationLink(value: card.target) {
                                             MediaCardTile(card: card, width: 146)
                                         }
@@ -145,10 +334,29 @@ struct HomeView: View {
         isLoading = true
         errorMessage = nil
         do {
-            feed = try await InnerTubeClient.shared.fetchHome(params: params)
+            let page = try await InnerTubeClient.shared.fetchHome(params: params)
+            chips = page.chips
+            shelves = page.shelves
+            continuationToken = page.continuation
         } catch {
             errorMessage = error.localizedDescription
         }
         isLoading = false
+    }
+
+    private func loadMoreShelvesIfNeeded() async {
+        guard !isLoadingMore, let token = continuationToken else { return }
+        isLoadingMore = true
+        if let more = try? await InnerTubeClient.shared.fetchHomeMore(continuation: token) {
+            let offset = shelves.count
+            let reindexed = more.shelves.enumerated().map { idx, s in
+                MediaShelf(id: "more-\(offset + idx)-\(s.title)", title: s.title, cards: s.cards, tracks: s.tracks)
+            }
+            shelves.append(contentsOf: reindexed)
+            continuationToken = more.continuation
+        } else {
+            continuationToken = nil
+        }
+        isLoadingMore = false
     }
 }

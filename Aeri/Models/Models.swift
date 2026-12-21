@@ -71,6 +71,7 @@ enum BrowseTarget: Hashable, Codable, Sendable {
     case playlist(id: String)
     case artist(id: String)
     case mood(title: String, params: String)
+    case autoPlaylist(id: String)
 }
 
 struct MediaCard: Identifiable, Hashable, Sendable {
@@ -104,6 +105,110 @@ struct MediaShelf: Identifiable, Sendable {
 struct HomeFeed: Sendable {
     let chips: [HomeChip]
     let shelves: [MediaShelf]
+    let continuation: String?
+
+    init(chips: [HomeChip], shelves: [MediaShelf], continuation: String? = nil) {
+        self.chips = chips
+        self.shelves = shelves
+        self.continuation = continuation
+    }
+}
+
+enum MusicGenre: String, CaseIterable, Identifiable, Codable, Hashable, Sendable {
+    case vpop = "V-Pop"
+    case ballad = "Ballad"
+    case rapHipHop = "Rap & Hip-Hop"
+    case animeOST = "Anime & Game OST"
+    case kpop = "K-Pop"
+    case chillLofi = "Chill & Lo-Fi"
+    case indieAcoustic = "Indie & Acoustic"
+    case popInternational = "Pop Quốc Tế"
+    case edmRemix = "EDM & Remix"
+    case rock = "Rock"
+
+    var id: String { rawValue }
+
+    var mixTitle: String {
+        "\(rawValue) Mix"
+    }
+
+    var searchQuery: String {
+        switch self {
+        case .vpop: return "V-Pop nhạc trẻ Việt Nam thịnh hành"
+        case .ballad: return "Nhạc Ballad Việt Nam buồn lãng mạn hay nhất"
+        case .rapHipHop: return "Rap Việt Hip-Hop thịnh hành"
+        case .animeOST: return "Anime Game OST soundtrack Persona J-Pop"
+        case .kpop: return "K-Pop top hits"
+        case .chillLofi: return "Nhạc Chill Lo-Fi thư giãn nhẹ nhàng"
+        case .indieAcoustic: return "Nhạc Indie Acoustic Việt Nam"
+        case .popInternational: return "Top Pop hits international"
+        case .edmRemix: return "EDM Remix dance energy"
+        case .rock: return "Rock Alternative top songs"
+        }
+    }
+
+    var gradientColors: [Color] {
+        switch self {
+        case .vpop: return [Color(red: 0.96, green: 0.18, blue: 0.34), Color(red: 0.99, green: 0.48, blue: 0.24)]
+        case .ballad: return [Color(red: 0.72, green: 0.16, blue: 0.44), Color(red: 0.36, green: 0.18, blue: 0.66)]
+        case .rapHipHop: return [Color(red: 0.92, green: 0.44, blue: 0.10), Color(red: 0.56, green: 0.12, blue: 0.16)]
+        case .animeOST: return [Color(red: 0.08, green: 0.48, blue: 0.92), Color(red: 0.10, green: 0.76, blue: 0.88)]
+        case .kpop: return [Color(red: 0.62, green: 0.22, blue: 0.94), Color(red: 0.96, green: 0.26, blue: 0.56)]
+        case .chillLofi: return [Color(red: 0.10, green: 0.56, blue: 0.62), Color(red: 0.18, green: 0.30, blue: 0.64)]
+        case .indieAcoustic: return [Color(red: 0.14, green: 0.66, blue: 0.44), Color(red: 0.08, green: 0.38, blue: 0.42)]
+        case .popInternational: return [Color(red: 0.92, green: 0.22, blue: 0.54), Color(red: 0.34, green: 0.42, blue: 0.94)]
+        case .edmRemix: return [Color(red: 0.12, green: 0.76, blue: 0.82), Color(red: 0.52, green: 0.18, blue: 0.88)]
+        case .rock: return [Color(red: 0.78, green: 0.14, blue: 0.18), Color(red: 0.24, green: 0.20, blue: 0.28)]
+        }
+    }
+
+    var symbolName: String {
+        switch self {
+        case .vpop: return "sparkles"
+        case .ballad: return "heart.fill"
+        case .rapHipHop: return "flame.fill"
+        case .animeOST: return "gamecontroller.fill"
+        case .kpop: return "star.fill"
+        case .chillLofi: return "moon.stars.fill"
+        case .indieAcoustic: return "guitars.fill"
+        case .popInternational: return "music.note"
+        case .edmRemix: return "waveform.path.ecg"
+        case .rock: return "bolt.fill"
+        }
+    }
+}
+
+struct HistoryEntry: Identifiable, Codable, Hashable, Sendable {
+    var id: String { track.id }
+    let track: Track
+    var playCount: Int
+    var lastPlayedAt: Date
+    var totalListenedSeconds: Double
+    var genres: [MusicGenre]
+}
+
+struct AutoPlaylist: Identifiable, Hashable, Sendable {
+    let id: String
+    let title: String
+    let subtitle: String
+    let genre: MusicGenre?
+    let seedLabel: String
+    let tracks: [Track]
+
+    var coverURLs: [URL] {
+        Array(tracks.compactMap { $0.highResArtworkURL ?? $0.thumbnailURL }.prefix(4))
+    }
+
+    var gradientColors: [Color] {
+        genre?.gradientColors ?? [Color(red: 0.22, green: 0.48, blue: 0.92), Color(red: 0.62, green: 0.20, blue: 0.82)]
+    }
+}
+
+struct PersonalizedTrackShelf: Identifiable, Sendable {
+    let id: String
+    let title: String
+    let subtitle: String?
+    let tracks: [Track]
 }
 
 struct MoodItem: Identifiable, Hashable, Sendable {

@@ -333,7 +333,7 @@ struct MoodDetailView: View {
                                                     MediaCardTile(card: card, width: 146)
                                                 }
                                                 .buttonStyle(.plain)
-                                            case .album, .playlist, .artist, .mood:
+                                            case .album, .playlist, .artist, .mood, .autoPlaylist:
                                                 NavigationLink(value: card.target) {
                                                     MediaCardTile(card: card, width: 146)
                                                 }
@@ -365,6 +365,130 @@ struct MoodDetailView: View {
                 errorMessage = error.localizedDescription
             }
             isLoading = false
+        }
+    }
+}
+
+/// Detail screen for auto-generated genre/artist Mix playlists from RecommendationEngine.
+struct AutoPlaylistDetailView: View {
+    @Environment(AudioPlayerManager.self) private var player
+    @Environment(DownloadManager.self) private var downloads
+    @Environment(RecommendationEngine.self) private var recommendations
+
+    let playlistId: String
+
+    private var playlist: AutoPlaylist? {
+        recommendations.playlist(id: playlistId)
+    }
+
+    var body: some View {
+        ScrollView {
+            if let playlist {
+                VStack(spacing: 18) {
+                    VStack(spacing: 12) {
+                        ZStack(alignment: .bottomLeading) {
+                            AutoPlaylistArtworkCollage(playlist: playlist, size: 244, cornerRadius: 16)
+                            LinearGradient(
+                                colors: [.clear, playlist.gradientColors.last?.opacity(0.65) ?? .black.opacity(0.65)],
+                                startPoint: .center,
+                                endPoint: .bottom
+                            )
+                            if let genre = playlist.genre {
+                                Label(genre.rawValue, systemImage: genre.symbolName)
+                                    .font(.caption.bold())
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 5)
+                                    .background(.black.opacity(0.45), in: Capsule())
+                                    .padding(12)
+                            }
+                        }
+                        .frame(width: 244, height: 244)
+                        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        .shadow(color: .black.opacity(0.38), radius: 22, y: 12)
+
+                        VStack(spacing: 4) {
+                            Text(playlist.title)
+                                .font(.title2.bold())
+                                .foregroundStyle(.white)
+                                .multilineTextAlignment(.center)
+                            Text(playlist.seedLabel)
+                                .font(.subheadline)
+                                .foregroundStyle(.white.opacity(0.75))
+                                .multilineTextAlignment(.center)
+                        }
+                        .padding(.horizontal)
+
+                        HStack(spacing: 12) {
+                            Button {
+                                player.playQueue(playlist.tracks, startAt: 0, shuffle: false)
+                            } label: {
+                                Label("Phát", systemImage: "play.fill")
+                                    .font(.headline)
+                                    .foregroundStyle(.black)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 13)
+                                    .background(.white, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+
+                            Button {
+                                player.playQueue(playlist.tracks, startAt: 0, shuffle: true)
+                            } label: {
+                                Label("Trộn bài", systemImage: "shuffle")
+                                    .font(.headline)
+                                    .foregroundStyle(.white)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 13)
+                                    .background(.white.opacity(0.16), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        .padding(.horizontal)
+                        .padding(.top, 4)
+                    }
+                    .padding(.top, 8)
+
+                    LazyVStack(spacing: 0) {
+                        Divider().background(.white.opacity(0.12)).padding(.leading, 60)
+                        ForEach(Array(playlist.tracks.enumerated()), id: \.element.id) { idx, track in
+                            TrackRowView(track: track) {
+                                player.playQueue(playlist.tracks, startAt: idx)
+                            }
+                            Divider().background(.white.opacity(0.12)).padding(.leading, 60)
+                        }
+                    }
+                    .padding(.horizontal)
+
+                    Text("\(playlist.tracks.count) bài hát • Đề xuất tự động từ lịch sử nghe")
+                        .font(.footnote)
+                        .foregroundStyle(.white.opacity(0.55))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal)
+                }
+                .padding(.bottom, 28)
+            } else {
+                ContentUnavailableView("Mix đã được cập nhật", systemImage: "sparkles")
+                    .padding(.top, 80)
+            }
+        }
+        .aeriBackdrop()
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if let playlist, !playlist.tracks.isEmpty {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        Task {
+                            for track in playlist.tracks {
+                                await downloads.download(track: track)
+                            }
+                        }
+                    } label: {
+                        Image(systemName: "arrow.down.circle.fill")
+                            .foregroundStyle(.white)
+                    }
+                }
+            }
         }
     }
 }

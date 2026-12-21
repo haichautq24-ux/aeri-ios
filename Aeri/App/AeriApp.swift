@@ -39,6 +39,8 @@ struct AeriApp: App {
     @State private var downloads = DownloadManager.shared
     @State private var sessionStore = SessionStore.shared
     @State private var settings = SettingsStore.shared
+    @State private var history = ListeningHistoryStore.shared
+    @State private var recommendations = RecommendationEngine.shared
 
     var body: some Scene {
         WindowGroup {
@@ -47,6 +49,8 @@ struct AeriApp: App {
                 .environment(downloads)
                 .environment(sessionStore)
                 .environment(settings)
+                .environment(history)
+                .environment(recommendations)
                 .tint(settings.accentColor)
                 .preferredColorScheme(.dark)
         }

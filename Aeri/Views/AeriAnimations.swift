@@ -89,7 +89,7 @@ struct CascadeArriveModifier: ViewModifier {
                 if disabled {
                     appeared = true
                 } else {
-                    withAnimation(.timingCurve(0.22, 1.0, 0.36, 1.0, duration: duration).delay(delay)) {
+                    withAnimation(.spring(response: duration, dampingFraction: 0.88).delay(delay)) {
                         appeared = true
                     }
                 }

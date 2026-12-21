@@ -6,6 +6,8 @@ struct SettingsView: View {
     @Environment(DownloadManager.self) private var downloads
     @Environment(SessionStore.self) private var sessionStore
     @Environment(SettingsStore.self) private var settings
+    @Environment(ListeningHistoryStore.self) private var history
+    @Environment(RecommendationEngine.self) private var recommendations
     @Environment(\.dismiss) private var dismiss
 
     @State private var searchText = ""
@@ -308,6 +310,18 @@ struct SettingsView: View {
                             "Dung lượng offline",
                             value: ByteCountFormatter.string(fromByteCount: downloads.totalStorageBytes, countStyle: .file)
                         )
+                        LabeledContent("Bài hát trong lịch sử nghe", value: "\(history.entries.count)")
+                        if !history.entries.isEmpty {
+                            Button("Làm mới đề xuất Trang chủ") {
+                                recommendations.refreshIfNeeded(force: true)
+                            }
+                            .foregroundStyle(settings.accentColor)
+
+                            Button("Xóa lịch sử nghe", role: .destructive) {
+                                history.clearHistory()
+                                recommendations.refreshIfNeeded(force: true)
+                            }
+                        }
                     }
                     .listRowBackground(Color.white.opacity(0.08))
                 }

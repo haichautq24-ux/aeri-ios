@@ -26,12 +26,14 @@ struct AmbientBackdropView: View {
                 if settings.animatedAmbientBackground, let art = currentArt {
                     let animateMotion = !settings.reduceAnimations
                     let paused = !animateMotion
-                    TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: paused)) { timeline in
+                    // Uncapped TimelineView runs at native 120Hz on ProMotion iPhones (`CADisableMinimumFrameDurationOnPhone`)
+                    TimelineView(.animation(paused: paused)) { timeline in
                         let elapsed = animateMotion
                             ? Float(timeline.date.timeIntervalSince(startDate)) * Float(settings.animationSpeed)
                             : 0.0
                         kawarpLayerStack(current: art, previous: previousArt, elapsed: elapsed)
                     }
+                    .drawingGroup(opaque: true)
                     .ignoresSafeArea()
                 } else {
                     // Calm ambient slate fallback before first song plays

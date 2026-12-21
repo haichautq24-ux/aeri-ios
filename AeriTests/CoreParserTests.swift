@@ -99,4 +99,17 @@ final class CoreParserTests: XCTestCase {
         XCTAssertEqual(enriched.count, 3)
         XCTAssertTrue(enriched[1].isInstrumental)
     }
+
+    func testGenreDetectionAndDeduplication() {
+        let balladTrack = Track(id: "v1", title: "Anh Sai Đường, Em Nhầm Hướng", artists: [ArtistLink(name: "Quân A.P", browseId: nil)])
+        let balladGenres = ListeningHistoryStore.detectGenres(for: balladTrack)
+        XCTAssertTrue(balladGenres.contains(.vpop))
+        XCTAssertTrue(balladGenres.contains(.ballad))
+
+        let personaTrack = Track(id: "p1", title: "It's Going Down Now", artists: [ArtistLink(name: "ATLUS Sound Team", browseId: nil)], albumTitle: "Persona 3 Reload OST")
+        XCTAssertTrue(ListeningHistoryStore.detectGenres(for: personaTrack).contains(.animeOST))
+
+        let deduped = RecommendationEngine.deduplicateTracks([balladTrack, personaTrack, balladTrack])
+        XCTAssertEqual(deduped.count, 2)
+    }
 }
