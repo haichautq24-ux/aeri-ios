@@ -1,0 +1,226 @@
+name: Build Aeri iOS 26 IPA
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+    inputs:
+      bundle_id:
+        description: "Bundle Identifier (leave blank to auto-detect from provisioning profile or use app.aerimusic.ios)"
+        required: false
+        default: ""
+      export_method:
+        description: "Signed IPA export method (ad-hoc, development, app-store, enterprise)"
+        required: false
+        default: "ad-hoc"
+        type: choice
+        options:
+          - ad-hoc
+          - development
+          - app-store
+          - enterprise
+
+jobs:
+  build-ipa:
+    runs-on: macos-26
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify Xcode 26 environment
+        run: |
+          xcodebuild -version
+          xcodebuild -showsdks | grep -i iphoneos || true
+
+      - name: Normalize AppIcon to 1024x1024 PNG
+        run: |
+          ICON_PATH="Aeri/Assets.xcassets/AppIcon.appiconset/AppIcon.png"
+          sips -s format png -z 1024 1024 "$ICON_PATH" --out "$ICON_PATH"
+
+      - name: Install XcodeGen & generate Xcode project
+        run: |
+          brew install xcodegen
+          xcodegen generate
+
+      - name: Run unit tests on iOS 26 Simulator
+        run: |
+          SIM_ID=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          data = json.load(sys.stdin)
+          for runtime, devs in sorted(data.get("devices", {}).items(), reverse=True):
+              if "iOS" in runtime:
+                  for d in devs:
+                      if "iPhone" in d.get("name", "") and d.get("isAvailable"):
+                          print(d["udid"])
+                          sys.exit(0)
+          ')
+          echo "Using Simulator UDID: ${SIM_ID}"
+          if [ -n "$SIM_ID" ]; then
+            xcodebuild test \
+              -project Aeri.xcodeproj \
+              -scheme Aeri \
+              -destination "platform=iOS Simulator,id=${SIM_ID}" \
+              CODE_SIGNING_ALLOWED=NO \
+              CODE_SIGNING_REQUIRED=NO
+          else
+            echo "No iOS Simulator found; skipping simulator test run."
+          fi
+
+      - name: Detect signing mode
+        id: sign_mode
+        env:
+          HAS_P12: ${{ secrets.IOS_P12_BASE64 != '' }}
+          HAS_PASS: ${{ secrets.IOS_P12_PASSWORD != '' }}
+          HAS_PROV: ${{ secrets.IOS_PROVISION_BASE64 != '' }}
+        run: |
+          if [ "$HAS_P12" = "true" ] && [ "$HAS_PASS" = "true" ] && [ "$HAS_PROV" = "true" ]; then
+            echo "mode=signed" >> "$GITHUB_OUTPUT"
+            echo "Signing mode: SIGNED (.p12 + .mobileprovision detected)"
+          else
+            echo "mode=unsigned" >> "$GITHUB_OUTPUT"
+            echo "Signing mode: UNSIGNED (install via Sideloadly / SideStore / AltServer on Windows, or sign locally with zsign)"
+          fi
+
+      - name: Build & Sign IPA (when Apple certificate secrets are provided)
+        if: steps.sign_mode.outputs.mode == 'signed'
+        env:
+          IOS_P12_BASE64: ${{ secrets.IOS_P12_BASE64 }}
+          IOS_P12_PASSWORD: ${{ secrets.IOS_P12_PASSWORD }}
+          IOS_PROVISION_BASE64: ${{ secrets.IOS_PROVISION_BASE64 }}
+          INPUT_BUNDLE_ID: ${{ github.event.inputs.bundle_id }}
+          EXPORT_METHOD: ${{ github.event.inputs.export_method || 'ad-hoc' }}
+        run: |
+          set -euo pipefail
+          mkdir -p build/certs build/output
+
+          # 1. Decode certificate & provisioning profile
+          echo "$IOS_P12_BASE64" | tr -d '\n\r ' | base64 --decode > build/certs/cert.p12
+          echo "$IOS_PROVISION_BASE64" | tr -d '\n\r ' | base64 --decode > build/certs/profile.mobileprovision
+
+          # 2. Import certificate into temporary keychain
+          KEYCHAIN_PATH="$RUNNER_TEMP/aeri-signing.keychain-db"
+          KEYCHAIN_PASS="$(uuidgen)"
+          security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security import build/certs/cert.p12 -P "$IOS_P12_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security list-keychain -d user -s "$KEYCHAIN_PATH" $(security list-keychains -d user | tr -d '"')
+
+          # 3. Inspect provisioning profile metadata
+          security cms -D -i build/certs/profile.mobileprovision > build/certs/profile.plist
+          PROFILE_UUID=$(/usr/libexec/PlistBuddy -c "Print :UUID" build/certs/profile.plist)
+          PROFILE_NAME=$(/usr/libexec/PlistBuddy -c "Print :Name" build/certs/profile.plist)
+          TEAM_ID=$(/usr/libexec/PlistBuddy -c "Print :TeamIdentifier:0" build/certs/profile.plist)
+          APP_ID=$(/usr/libexec/PlistBuddy -c "Print :Entitlements:application-identifier" build/certs/profile.plist)
+          PROFILE_BUNDLE_ID="${APP_ID#${TEAM_ID}.}"
+
+          if [ -n "$INPUT_BUNDLE_ID" ]; then
+            BUNDLE_ID="$INPUT_BUNDLE_ID"
+          elif [[ "$PROFILE_BUNDLE_ID" == *"*"* ]]; then
+            BUNDLE_ID="app.aerimusic.ios"
+          else
+            BUNDLE_ID="$PROFILE_BUNDLE_ID"
+          fi
+
+          SIGN_IDENTITY=$(security find-identity -v -p codesigning "$KEYCHAIN_PATH" | grep '1)' | sed -E 's/.*"([^"]+)".*/\1/' || true)
+          if [ -z "$SIGN_IDENTITY" ]; then
+            echo "ERROR: No valid Apple codesigning identity found in IOS_P12_BASE64 (check certificate & password)."
+            exit 1
+          fi
+          echo "Using Team: $TEAM_ID | Bundle ID: $BUNDLE_ID | Profile: $PROFILE_NAME ($PROFILE_UUID)"
+          echo "Using Signing Identity: $SIGN_IDENTITY"
+
+          # 4. Install provisioning profile
+          mkdir -p "$HOME/Library/MobileDevice/Provisioning Profiles"
+          cp build/certs/profile.mobileprovision "$HOME/Library/MobileDevice/Provisioning Profiles/${PROFILE_UUID}.mobileprovision"
+
+          # 5. Archive signed app
+          xcodebuild archive \
+            -project Aeri.xcodeproj \
+            -scheme Aeri \
+            -configuration Release \
+            -destination "generic/platform=iOS" \
+            -archivePath "$PWD/build/Aeri.xcarchive" \
+            PRODUCT_BUNDLE_IDENTIFIER="$BUNDLE_ID" \
+            DEVELOPMENT_TEAM="$TEAM_ID" \
+            CODE_SIGN_STYLE=Manual \
+            CODE_SIGN_IDENTITY="$SIGN_IDENTITY" \
+            PROVISIONING_PROFILE="$PROFILE_UUID" \
+            PROVISIONING_PROFILE_SPECIFIER="$PROFILE_NAME"
+
+          # 6. Generate ExportOptions.plist & export signed IPA
+          cat > build/ExportOptions.plist <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>method</key>
+            <string>${EXPORT_METHOD}</string>
+            <key>signingStyle</key>
+            <string>manual</string>
+            <key>teamID</key>
+            <string>${TEAM_ID}</string>
+            <key>signingCertificate</key>
+            <string>${SIGN_IDENTITY}</string>
+            <key>provisioningProfiles</key>
+            <dict>
+              <key>${BUNDLE_ID}</key>
+              <string>${PROFILE_UUID}</string>
+            </dict>
+            <key>stripSwiftSymbols</key>
+            <true/>
+            <key>compileBitcode</key>
+            <false/>
+          </dict>
+          </plist>
+          EOF
+
+          xcodebuild -exportArchive \
+            -archivePath "$PWD/build/Aeri.xcarchive" \
+            -exportOptionsPlist "$PWD/build/ExportOptions.plist" \
+            -exportPath "$PWD/build/output"
+
+          mv build/output/*.ipa build/output/Aeri-iOS26-signed.ipa
+          codesign -dv --verbose=2 "$PWD/build/Aeri.xcarchive/Products/Applications/Aeri.app" || true
+
+      - name: Build Unsigned IPA (for Sideloadly / SideStore / AltServer / local zsign)
+        if: steps.sign_mode.outputs.mode == 'unsigned'
+        env:
+          INPUT_BUNDLE_ID: ${{ github.event.inputs.bundle_id }}
+        run: |
+          set -euo pipefail
+          BUNDLE_ID="${INPUT_BUNDLE_ID:-app.aerimusic.ios}"
+          mkdir -p build/output build/Payload
+
+          xcodebuild build \
+            -project Aeri.xcodeproj \
+            -scheme Aeri \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination "generic/platform=iOS" \
+            -derivedDataPath "$PWD/build/DerivedData" \
+            PRODUCT_BUNDLE_IDENTIFIER="$BUNDLE_ID" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            AD_HOC_CODE_SIGNING_ALLOWED=YES
+
+          APP_PATH="$PWD/build/DerivedData/Build/Products/Release-iphoneos/Aeri.app"
+          cp -R "$APP_PATH" build/Payload/Aeri.app
+          (cd build && zip -r -9 output/Aeri-iOS26-unsigned.ipa Payload)
+          ls -lh build/output/Aeri-iOS26-unsigned.ipa
+
+      - name: Clean up signing keychain
+        if: always() && steps.sign_mode.outputs.mode == 'signed'
+        run: |
+          security delete-keychain "$RUNNER_TEMP/aeri-signing.keychain-db" || true
+          rm -rf build/certs
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Aeri-iOS26-${{ steps.sign_mode.outputs.mode }}-ipa
+          path: build/output/*.ipa
+          retention-days: 30

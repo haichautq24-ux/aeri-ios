@@ -1,0 +1,15 @@
+# Xcode & build outputs
+*.xcodeproj/
+*.xcworkspace/
+build/
+DerivedData/
+dist/
+*.ipa
+*.xcarchive
+*.p12
+*.mobileprovision
+*.cer
+*.pem
+IOS_*_BASE64.txt
+.DS_Store
+Thumbs.db

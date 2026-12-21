@@ -1,0 +1,72 @@
+import XCTest
+@testable import Aeri
+
+final class CoreParserTests: XCTestCase {
+    func testSAPISIDHashFormat() {
+        let cookie = "SID=abc; SAPISID=test_sapisid_value; __Secure-1PAPISID=p1_val"
+        let header = InnerTubeClient.sapisidAuthorization(
+            cookie: cookie,
+            origin: "https://music.youtube.com",
+            timestamp: 1_700_000_000
+        )
+        XCTAssertNotNil(header)
+        XCTAssertTrue(header?.contains("SAPISIDHASH 1700000000_") == true)
+        XCTAssertTrue(header?.contains("SAPISID1PHASH 1700000000_") == true)
+    }
+
+    func testHLSAudioPlaylistPicksOriginalTrack() {
+        let master = """
+        #EXTM3U
+        #EXT-X-MEDIA:URI="https://m/234/ar",TYPE=AUDIO,GROUP-ID="234",LANGUAGE="ar",YT-EXT-AUDIO-CONTENT-ID="ar.3",DEFAULT=NO
+        #EXT-X-MEDIA:URI="https://m/234/en",TYPE=AUDIO,GROUP-ID="234",LANGUAGE="en-US",YT-EXT-AUDIO-CONTENT-ID="en-US.4",DEFAULT=NO
+        """
+        let picked = InnerTubeClient.parseHLSAudioPlaylist(master: master, group: "234", preferredTrackId: "en-US.4")
+        XCTAssertEqual(picked, "https://m/234/en")
+    }
+
+    func testOriginalXtagsDetection() {
+        let dubbed = "Cg8KBWFjb250EgZkdWJiZWQKCgoEbGFuZxICYXI"
+        let original = "ChEKBWFjb250EghvcmlnaW5hbAoNCgRsYW5nEgVlbi1VUw"
+        XCTAssertTrue(InnerTubeClient.isOriginalXtags(original))
+        XCTAssertFalse(InnerTubeClient.isOriginalXtags(dubbed))
+        XCTAssertFalse(InnerTubeClient.isOriginalXtags("not-valid-base64!!!"))
+    }
+
+    func testDurationParser() {
+        XCTAssertEqual(InnerTubeClient.parseDuration("3:45"), 225)
+        XCTAssertEqual(InnerTubeClient.parseDuration("1:02:03"), 3723)
+        XCTAssertNil(InnerTubeClient.parseDuration("12:xx:34"))
+        XCTAssertNil(InnerTubeClient.parseDuration("Album"))
+    }
+
+    func testTTMLWordSyncParser() {
+        let xml = """
+        <tt xmlns="http://www.w3.org/ns/ttml">
+          <body><div>
+            <p begin="00:01.000" end="00:04.000">
+              <span begin="00:01.000" end="00:02.000">Hello </span>
+              <span begin="00:02.000" end="00:04.000">world</span>
+            </p>
+          </div></body>
+        </tt>
+        """
+        let parsed = LyricsService.parseTTML(xml, providerName: "Better Lyrics")
+        XCTAssertEqual(parsed?.syncKind, .word)
+        XCTAssertEqual(parsed?.lines.count, 1)
+        XCTAssertEqual(parsed?.lines.first?.text, "Hello world")
+        XCTAssertEqual(parsed?.lines.first?.words.count, 2)
+        XCTAssertEqual(parsed?.lines.first?.words.first?.startMs, 1000)
+    }
+
+    func testLRCParser() {
+        let lrc = """
+        [00:10.50]First line
+        [00:15.25]Second line
+        """
+        let parsed = LyricsService.parseLRC(lrc, providerName: "LRCLib")
+        XCTAssertEqual(parsed?.syncKind, .line)
+        XCTAssertEqual(parsed?.lines.count, 2)
+        XCTAssertEqual(parsed?.lines.first?.startMs, 10_500)
+        XCTAssertEqual(parsed?.lines.last?.startMs, 15_250)
+    }
+}
