@@ -65,8 +65,9 @@ final class CoreParserTests: XCTestCase {
         """
         let parsed = LyricsService.parseLRC(lrc, providerName: "LRCLib")
         XCTAssertEqual(parsed?.syncKind, .line)
-        XCTAssertEqual(parsed?.lines.count, 2)
-        XCTAssertEqual(parsed?.lines.first?.startMs, 10_500)
+        XCTAssertEqual(parsed?.lines.count, 3)
+        XCTAssertTrue(parsed?.lines.first?.isInstrumental == true)
+        XCTAssertEqual(parsed?.lines[1].startMs, 10_500)
         XCTAssertEqual(parsed?.lines.last?.startMs, 15_250)
     }
 
