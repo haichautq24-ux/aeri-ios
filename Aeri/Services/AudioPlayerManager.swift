@@ -22,7 +22,19 @@ final class AudioPlayerManager {
     private(set) var likedTrackIds: Set<String> = []
     private(set) var dislikedTrackIds: Set<String> = []
     private(set) var sleepTimerRemainingSeconds: Int?
+    private(set) var processedArt: ProcessedArt?
+    private(set) var artRevision: Int = 0
+    private(set) var currentCoverImage: UIImage?
     var playbackError: String?
+
+    /// Frame-accurate playback clock for 60/120fps Karaoke word sweeps (`karaoke.rs`).
+    func livePlaybackTime() -> Double {
+        let sec = player.currentTime().seconds
+        if sec.isFinite && sec >= 0 {
+            return sec
+        }
+        return currentTime
+    }
 
     var currentTrack: Track? {
         guard currentIndex >= 0, currentIndex < queue.count else { return nil }
@@ -443,10 +455,21 @@ final class AudioPlayerManager {
             guard let (data, _) = try? await URLSession.shared.data(from: url),
                   let image = UIImage(data: data),
                   !Task.isCancelled else { return }
+            let processed = await Task.detached(priority: .userInitiated) {
+                ArtProcessor.process(image: image)
+            }.value
+            guard !Task.isCancelled else { return }
             let artwork = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
             await MainActor.run {
-                self?.currentArtwork = artwork
-                self?.updateNowPlayingInfo()
+                guard let self else { return }
+                self.currentArtwork = artwork
+                self.currentCoverImage = image
+                if let processed {
+                    self.processedArt = processed
+                    self.artRevision += 1
+                    SettingsStore.shared.updateCoverAccent(processed.accentColor)
+                }
+                self.updateNowPlayingInfo()
             }
         }
     }

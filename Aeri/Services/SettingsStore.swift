@@ -36,6 +36,9 @@ final class SettingsStore {
     var animatedAmbientBackground: Bool { didSet { defaults.set(animatedAmbientBackground, forKey: "set.animatedAmbientBackground") } }
     var themeStyle: AppThemeStyle { didSet { defaults.set(themeStyle.rawValue, forKey: "set.themeStyle") } }
     var accentPreset: AccentPreset { didSet { defaults.set(accentPreset.rawValue, forKey: "set.accentPreset") } }
+    var animationSpeed: Double { didSet { defaults.set(animationSpeed, forKey: "set.animationSpeed") } }
+    var reduceAnimations: Bool { didSet { defaults.set(reduceAnimations, forKey: "set.reduceAnimations") } }
+    var dynamicCoverAccent: Color = AccentPreset.cover.color
 
     // MARK: - Nội dung & Xếp hạng (Content)
     var hideExplicit: Bool { didSet { defaults.set(hideExplicit, forKey: "set.hideExplicit") } }
@@ -47,7 +50,14 @@ final class SettingsStore {
     }
 
     var accentColor: Color {
-        accentPreset.color
+        if accentPreset == .cover {
+            return dynamicCoverAccent
+        }
+        return accentPreset.color
+    }
+
+    func updateCoverAccent(_ color: Color) {
+        dynamicCoverAccent = color
     }
 
     static let eqBandLabels = ["32", "64", "125", "250", "500", "1k", "2k", "4k", "8k", "16k"]
@@ -76,7 +86,9 @@ final class SettingsStore {
 
         self.animatedAmbientBackground = d.object(forKey: "set.animatedAmbientBackground") as? Bool ?? true
         self.themeStyle = AppThemeStyle(rawValue: d.string(forKey: "set.themeStyle") ?? "") ?? .aeriGlass
-        self.accentPreset = AccentPreset(rawValue: d.string(forKey: "set.accentPreset") ?? "") ?? .applePink
+        self.accentPreset = AccentPreset(rawValue: d.string(forKey: "set.accentPreset") ?? "") ?? .cover
+        self.animationSpeed = d.object(forKey: "set.animationSpeed") as? Double ?? 1.0
+        self.reduceAnimations = d.object(forKey: "set.reduceAnimations") as? Bool ?? false
 
         self.hideExplicit = d.object(forKey: "set.hideExplicit") as? Bool ?? false
         self.contentLocale = ContentLocale(rawValue: d.string(forKey: "set.contentLocale") ?? "") ?? .vietnam

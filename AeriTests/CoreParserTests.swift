@@ -77,4 +77,25 @@ final class CoreParserTests: XCTestCase {
         XCTAssertEqual(ContentLocale.vietnam.hl, "vi")
         XCTAssertEqual(ContentLocale.vietnam.gl, "VN")
     }
+
+    func testArtProcessorPaletteAndGreyscaleGuard() {
+        let grey = Array(repeating: (Float(60), Float(60), Float(60)), count: 256)
+        let greyResult = ArtProcessor.analysePalette(grey)
+        XCTAssertEqual(greyResult.colourfulness, 0.0, accuracy: 0.01)
+
+        let cyan = Array(repeating: (Float(30), Float(180), Float(240)), count: 256)
+        let cyanResult = ArtProcessor.analysePalette(cyan)
+        XCTAssertGreaterThan(cyanResult.colourfulness, 0.5)
+        XCTAssertGreaterThan(cyanResult.accent.2, cyanResult.accent.0)
+    }
+
+    func testInstrumentalBreakInsertedForLongGap() {
+        let lines = [
+            LyricLine(startMs: 1000, durationMs: 2000, text: "Line 1"),
+            LyricLine(startMs: 12_000, durationMs: 2000, text: "Line 2")
+        ]
+        let enriched = LyricsService.insertInstrumentalBreaks(into: lines)
+        XCTAssertEqual(enriched.count, 3)
+        XCTAssertTrue(enriched[1].isInstrumental)
+    }
 }

@@ -57,8 +57,9 @@ struct HomeView: View {
                     }
                     .padding(.top, 40)
                 } else if let shelves = feed?.shelves {
-                    ForEach(shelves) { shelf in
+                    ForEach(Array(shelves.enumerated()), id: \.element.id) { idx, shelf in
                         shelfSection(shelf)
+                            .aeriArrive(index: idx, rise: 18)
                     }
                 }
             }
@@ -109,21 +110,24 @@ struct HomeView: View {
                 if !shelf.cards.isEmpty {
                     ScrollView(.horizontal, showsIndicators: false) {
                         LazyHStack(alignment: .top, spacing: 14) {
-                            ForEach(shelf.cards) { card in
-                                switch card.target {
-                                case let .song(track):
-                                    Button {
-                                        player.play(track: track)
-                                    } label: {
-                                        MediaCardTile(card: card, width: 146)
+                            ForEach(Array(shelf.cards.enumerated()), id: \.element.id) { idx, card in
+                                Group {
+                                    switch card.target {
+                                    case let .song(track):
+                                        Button {
+                                            player.play(track: track)
+                                        } label: {
+                                            MediaCardTile(card: card, width: 146)
+                                        }
+                                        .buttonStyle(.plain)
+                                    case .album, .playlist, .artist, .mood:
+                                        NavigationLink(value: card.target) {
+                                            MediaCardTile(card: card, width: 146)
+                                        }
+                                        .buttonStyle(.plain)
                                     }
-                                    .buttonStyle(.plain)
-                                case .album, .playlist, .artist, .mood:
-                                    NavigationLink(value: card.target) {
-                                        MediaCardTile(card: card, width: 146)
-                                    }
-                                    .buttonStyle(.plain)
                                 }
+                                .aeriArrive(index: idx, rise: 14)
                             }
                         }
                         .padding(.horizontal)

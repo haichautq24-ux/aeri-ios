@@ -14,10 +14,11 @@ struct NowPlayingView: View {
 
     @State private var mode: DisplayMode = .artwork
     @State private var showSettings = false
+    @Namespace private var coverNamespace
 
     var body: some View {
         ZStack {
-            AmbientBackdropView(intensity: 0.72)
+            AmbientBackdropView(isNowPlaying: true)
 
             VStack(spacing: 0) {
                 topBar
@@ -109,18 +110,22 @@ struct NowPlayingView: View {
     private func artworkModeBody(_ track: Track) -> some View {
         VStack(spacing: 12) {
             Spacer(minLength: 4)
-            ArtworkImage(
+            CrossfadingCoverView(
                 url: track.highResArtworkURL ?? track.thumbnailURL,
                 size: 312,
-                cornerRadius: 16
+                cornerRadius: 14
             )
-            .scaleEffect(player.isPlaying ? 1.0 : 0.84)
+            .matchedGeometryEffect(id: "np-cover", in: coverNamespace)
+            .scaleEffect(player.isPlaying ? 1.0 : 0.86)
             .shadow(
-                color: .black.opacity(player.isPlaying ? 0.48 : 0.25),
-                radius: player.isPlaying ? 26 : 12,
+                color: .black.opacity(player.isPlaying ? 0.55 : 0.25),
+                radius: player.isPlaying ? 30 : 12,
                 y: player.isPlaying ? 16 : 6
             )
-            .animation(.spring(response: 0.48, dampingFraction: 0.74), value: player.isPlaying)
+            .animation(
+                settings.reduceAnimations ? nil : .spring(response: 0.48 / max(settings.animationSpeed, 0.25), dampingFraction: 0.74),
+                value: player.isPlaying
+            )
 
             if let err = player.playbackError {
                 Text(err)
@@ -139,10 +144,11 @@ struct NowPlayingView: View {
 
     private func compactHeaderRow(_ track: Track) -> some View {
         HStack(spacing: 12) {
-            ArtworkImage(url: track.highResArtworkURL ?? track.thumbnailURL, size: 50, cornerRadius: 8)
+            CrossfadingCoverView(url: track.highResArtworkURL ?? track.thumbnailURL, size: 50, cornerRadius: 8)
+                .matchedGeometryEffect(id: "np-cover", in: coverNamespace)
                 .shadow(color: .black.opacity(0.35), radius: 8, y: 4)
                 .onTapGesture {
-                    withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
+                    withAnimation(settings.reduceAnimations ? nil : .spring(response: 0.38 / max(settings.animationSpeed, 0.25), dampingFraction: 0.84)) {
                         mode = .artwork
                     }
                 }

@@ -226,7 +226,8 @@ actor LyricsService {
         let hasWordSync = lines.contains { line in line.words.contains { $0.durationMs > 0 } }
         let hasLineSync = lines.contains { $0.startMs > 0 }
         let sync: LyricsSyncKind = hasWordSync ? .word : (hasLineSync ? .line : .unsynced)
-        return LyricsResult(providerName: providerName, syncKind: sync, lines: lines)
+        let enriched = sync == .unsynced ? lines : insertInstrumentalBreaks(into: lines)
+        return LyricsResult(providerName: providerName, syncKind: sync, lines: enriched)
     }
 
     static func parseLRC(_ lrc: String, providerName: String) -> LyricsResult? {
@@ -267,7 +268,28 @@ actor LyricsService {
             let dur = max(500, nextStart - item.ms)
             lines.append(LyricLine(startMs: item.ms, durationMs: dur, text: item.text))
         }
-        return LyricsResult(providerName: providerName, syncKind: .line, lines: lines)
+        return LyricsResult(providerName: providerName, syncKind: .line, lines: insertInstrumentalBreaks(into: lines))
+    }
+
+    /// Inserts instrumental dot-break lines for gaps > 5 s (`ytm-rs/src/lyrics.rs` & `karaoke.rs`).
+    static func insertInstrumentalBreaks(into lines: [LyricLine]) -> [LyricLine] {
+        guard !lines.isEmpty else { return lines }
+        var out: [LyricLine] = []
+        if let first = lines.first, first.startMs > 5000 {
+            out.append(LyricLine(startMs: 0, durationMs: first.startMs, text: "", isInstrumental: true))
+        }
+        for (i, line) in lines.enumerated() {
+            out.append(line)
+            if i + 1 < lines.count {
+                let next = lines[i + 1]
+                let gapStart = line.words.isEmpty ? (line.startMs + min(line.durationMs, 4500)) : line.endMs
+                let gap = next.startMs - gapStart
+                if gap > 5000 {
+                    out.append(LyricLine(startMs: gapStart, durationMs: gap, text: "", isInstrumental: true))
+                }
+            }
+        }
+        return out
     }
 
     static func parsePlain(_ text: String, providerName: String) -> LyricsResult? {

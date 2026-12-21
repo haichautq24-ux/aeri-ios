@@ -8,7 +8,7 @@ struct MiniPlayerView: View {
     var body: some View {
         HStack(spacing: 10) {
             if let track = player.currentTrack {
-                ArtworkImage(
+                CrossfadingCoverView(
                     url: track.highResArtworkURL ?? track.thumbnailURL,
                     size: placement == .inline ? 32 : 40,
                     cornerRadius: 7

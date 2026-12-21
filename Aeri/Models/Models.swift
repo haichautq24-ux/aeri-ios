@@ -313,6 +313,7 @@ enum AppThemeStyle: String, CaseIterable, Identifiable, Codable {
 }
 
 enum AccentPreset: String, CaseIterable, Identifiable, Codable {
+    case cover = "Theo bìa đĩa (Aeri)"
     case applePink = "Hồng Apple Music"
     case aeriCoral = "Đỏ Aeri"
     case oceanBlue = "Xanh Đại Dương"
@@ -324,7 +325,8 @@ enum AccentPreset: String, CaseIterable, Identifiable, Codable {
 
     var color: Color {
         switch self {
-        case .applePink: return Color(red: 0.980, green: 0.141, blue: 0.235)
+        case .cover: return Color(red: 1.000, green: 0.188, blue: 0.282) // `theme.rs:20` RED fallback
+        case .applePink: return Color(red: 0.980, green: 0.345, blue: 0.416) // `apple-music.json` #fa586a
         case .aeriCoral: return Color(red: 1.000, green: 0.306, blue: 0.271)
         case .oceanBlue: return Color(red: 0.231, green: 0.510, blue: 0.965)
         case .violet: return Color(red: 0.659, green: 0.333, blue: 0.969)

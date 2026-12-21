@@ -172,11 +172,11 @@ struct SettingsView: View {
                 }
 
                 // MARK: - Giao diện & Chủ đề
-                if matches("giao diện chủ đề màu nền động theme accent") {
+                if matches("giao diện chủ đề màu nền động theme accent hoạt ảnh tốc độ kawarp") {
                     Section("Giao diện & Chủ đề") {
                         settingToggle(
-                            title: "Nền động theo bìa đĩa",
-                            subtitle: "Phủ màu nền mờ uyển chuyển theo ảnh bìa bài hát trên toàn ứng dụng.",
+                            title: "Nền động Kawarp theo bìa đĩa",
+                            subtitle: "Shader GPU Kawarp uốn lượn & chuyển màu mượt theo ảnh bìa trên toàn ứng dụng.",
                             isOn: $settings.animatedAmbientBackground
                         )
 
@@ -186,27 +186,71 @@ struct SettingsView: View {
                             }
                         }
 
+                        settingToggle(
+                            title: "Tắt hoạt ảnh",
+                            subtitle: "Chuyển cảnh và đổi bìa tức thì, tiết kiệm pin tối đa.",
+                            isOn: $settings.reduceAnimations
+                        )
+
+                        if !settings.reduceAnimations {
+                            VStack(alignment: .leading, spacing: 6) {
+                                HStack {
+                                    Text("Tốc độ hoạt ảnh")
+                                    Spacer()
+                                    Text(String(format: "%.2f×", settings.animationSpeed))
+                                        .font(.subheadline.monospacedDigit().weight(.semibold))
+                                        .foregroundStyle(settings.accentColor)
+                                }
+                                Slider(value: $settings.animationSpeed, in: 0.5...2.0, step: 0.25)
+                                    .tint(settings.accentColor)
+                            }
+                            .padding(.vertical, 4)
+                        }
+
                         VStack(alignment: .leading, spacing: 10) {
-                            Text("Màu nhấn")
-                                .font(.body)
-                            HStack(spacing: 14) {
-                                ForEach(AccentPreset.allCases) { preset in
-                                    Button {
-                                        settings.accentPreset = preset
-                                    } label: {
-                                        ZStack {
-                                            Circle()
-                                                .fill(preset.color)
-                                                .frame(width: 30, height: 30)
-                                            if settings.accentPreset == preset {
-                                                Circle()
-                                                    .strokeBorder(.white, lineWidth: 2.5)
-                                                    .frame(width: 36, height: 36)
+                            HStack {
+                                Text("Màu nhấn")
+                                    .font(.body)
+                                Spacer()
+                                Text(settings.accentPreset.rawValue)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 14) {
+                                    ForEach(AccentPreset.allCases) { preset in
+                                        Button {
+                                            settings.accentPreset = preset
+                                        } label: {
+                                            ZStack {
+                                                if preset == .cover {
+                                                    Circle()
+                                                        .fill(
+                                                            AngularGradient(
+                                                                colors: [.red, .orange, .yellow, .green, .cyan, .blue, .purple, .red],
+                                                                center: .center
+                                                            )
+                                                        )
+                                                        .frame(width: 30, height: 30)
+                                                    Image(systemName: "sparkles")
+                                                        .font(.caption2.bold())
+                                                        .foregroundStyle(.white)
+                                                } else {
+                                                    Circle()
+                                                        .fill(preset.color)
+                                                        .frame(width: 30, height: 30)
+                                                }
+                                                if settings.accentPreset == preset {
+                                                    Circle()
+                                                        .strokeBorder(.white, lineWidth: 2.5)
+                                                        .frame(width: 36, height: 36)
+                                                }
                                             }
                                         }
+                                        .buttonStyle(.plain)
                                     }
-                                    .buttonStyle(.plain)
                                 }
+                                .padding(.vertical, 4)
                             }
                         }
                         .padding(.vertical, 4)
@@ -269,7 +313,7 @@ struct SettingsView: View {
                 }
             }
             .scrollContentBackground(.hidden)
-            .aeriBackdrop(intensity: 0.42)
+            .aeriBackdrop(isNowPlaying: false)
             .navigationTitle("Cài đặt")
             .navigationBarTitleDisplayMode(.large)
             .searchable(text: $searchText, prompt: "Tìm trong cài đặt")
@@ -389,7 +433,7 @@ struct EqualizerSettingsView: View {
             }
             .padding()
         }
-        .aeriBackdrop(intensity: 0.42)
+        .aeriBackdrop(isNowPlaying: false)
         .navigationTitle("Bộ chỉnh âm")
         .navigationBarTitleDisplayMode(.inline)
     }

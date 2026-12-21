@@ -69,9 +69,10 @@ struct NewExploreView: View {
                                 .padding(.horizontal)
 
                             LazyVGrid(columns: moodColumns, spacing: 10) {
-                                ForEach(group.moods) { mood in
+                                ForEach(Array(group.moods.enumerated()), id: \.element.id) { idx, mood in
                                     NavigationLink(value: BrowseTarget.mood(title: mood.title, params: mood.params)) {
                                         MoodStripeCard(mood: mood)
+                                            .aeriArrive(index: idx, rise: 12)
                                     }
                                     .buttonStyle(.plain)
                                 }
