@@ -266,9 +266,42 @@ actor LyricsService {
         for (idx, item) in nonEmpty.enumerated() {
             let nextStart = idx + 1 < nonEmpty.count ? nonEmpty[idx + 1].ms : item.ms + 5000
             let dur = max(500, nextStart - item.ms)
-            lines.append(LyricLine(startMs: item.ms, durationMs: dur, text: item.text))
+            let baseLine = LyricLine(startMs: item.ms, durationMs: dur, text: item.text)
+            let precomputedWords = synthesizeWordTimings(for: baseLine)
+            lines.append(LyricLine(startMs: item.ms, durationMs: dur, text: item.text, words: precomputedWords))
         }
         return LyricsResult(providerName: providerName, syncKind: .line, lines: insertInstrumentalBreaks(into: lines))
+    }
+
+    /// Precomputes stable character-weighted word timings once per LRC line so 120fps rendering
+    /// performs zero per-frame allocations and keeps SwiftUI view identities completely stable.
+    static func synthesizeWordTimings(for line: LyricLine) -> [LyricWord] {
+        let tokens = line.text.split(separator: " ", omittingEmptySubsequences: true).map(String.init)
+        guard !tokens.isEmpty else { return [] }
+
+        let totalChars = max(tokens.reduce(0) { $0 + max($1.count, 1) }, 1)
+        let naturalSingMs = max(1400, min(line.durationMs, totalChars * 95))
+        let activeWindowMs = max(500, min(line.durationMs, naturalSingMs))
+
+        var cursorMs = line.startMs
+        var words: [LyricWord] = []
+        words.reserveCapacity(tokens.count)
+
+        for (idx, token) in tokens.enumerated() {
+            let weight = Double(max(token.count, 1)) / Double(totalChars)
+            let wordDur = max(120, Int((Double(activeWindowMs) * weight).rounded()))
+            let suffix = idx < tokens.count - 1 ? " " : ""
+            words.append(
+                LyricWord(
+                    startMs: cursorMs,
+                    durationMs: wordDur,
+                    text: token + suffix,
+                    isBackground: false
+                )
+            )
+            cursorMs += wordDur
+        }
+        return words
     }
 
     /// Inserts instrumental dot-break lines for gaps > 5 s (`ytm-rs/src/lyrics.rs` & `karaoke.rs`).

@@ -143,8 +143,8 @@ struct SettingsView: View {
                 if matches("lời bài hát lyrics karaoke làm mờ phát sáng độ trễ cỡ chữ") {
                     Section("Lời bài hát") {
                         settingToggle(
-                            title: "Làm mờ nhẹ dòng không hát",
-                            subtitle: "Giữ chữ luôn rõ để dễ bấm tua và tự bỏ mờ hoàn toàn khi bạn cuộn lời.",
+                            title: "Làm mờ dòng không hát",
+                            subtitle: "Tạo chiều sâu tập trung vào câu đang hát giống Apple Music / Aeri.",
                             isOn: $settings.blurInactiveLyrics
                         )
                         settingToggle(
@@ -174,11 +174,11 @@ struct SettingsView: View {
                 }
 
                 // MARK: - Giao diện & Chủ đề
-                if matches("giao diện chủ đề màu nền động theme accent hoạt ảnh tốc độ kawarp") {
+                if matches("giao diện chủ đề màu nền loang theme accent hoạt ảnh tốc độ") {
                     Section("Giao diện & Chủ đề") {
                         settingToggle(
-                            title: "Nền động Kawarp theo bìa đĩa",
-                            subtitle: "Shader GPU Kawarp uốn lượn & chuyển màu mượt theo ảnh bìa trên toàn ứng dụng.",
+                            title: "Nền màu loang tối theo bài hát",
+                            subtitle: "Tự động đổi dải màu nền tối đồng màu với ảnh bìa bài đang phát (siêu mượt, tiết kiệm pin).",
                             isOn: $settings.animatedAmbientBackground
                         )
 

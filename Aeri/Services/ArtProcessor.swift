@@ -3,22 +3,20 @@ import Foundation
 import SwiftUI
 import UIKit
 
-/// Processed 64x64 Kawarp album art + extracted vivid accent color & brightness,
-/// ported directly from Aeri Windows (`ytm-rs/src/art.rs`).
-struct ProcessedArt: @unchecked Sendable {
-    let blurredImage: UIImage
+/// Extracted dark atmospheric gradient palette & readable accent color from the current song's cover art.
+struct ProcessedArt: Sendable {
+    let primaryColor: Color
+    let secondaryColor: Color
     let accentColor: Color
     let brightness: Float
 }
 
 enum ArtProcessor {
-    private static let size = 64
-    private static let tintStrength: Float = 0.45
-    private static let tintMaxLuma: Float = 110.0
+    private static let sampleSize = 48
     private static let vividScoreThreshold: Float = 0.05
     private static let vividMinShare: Float = 0.015
     private static let hueBins = 12
-    private static let minAccentLuma: Float = 90.0
+    private static let minAccentLuma: Float = 96.0
     private static let greyscaleThreshold: Float = 0.05
 
     static func process(image: UIImage) -> ProcessedArt? {
@@ -27,12 +25,11 @@ enum ArtProcessor {
         let h = cgImage.height
         guard w > 0, h > 0 else { return nil }
 
-        // Center square crop matching `ytm-rs/src/model.rs:square_crop_px`
         let side = min(w, h)
         let cropRect = CGRect(x: (w - side) / 2, y: (h - side) / 2, width: side, height: side)
         let cropped = cgImage.cropping(to: cropRect) ?? cgImage
 
-        let n = size
+        let n = sampleSize
         var rgba = [UInt8](repeating: 0, count: n * n * 4)
         let colorSpace = CGColorSpaceCreateDeviceRGB()
         guard let ctx = CGContext(
@@ -44,7 +41,7 @@ enum ArtProcessor {
             space: colorSpace,
             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
         ) else { return nil }
-        ctx.interpolationQuality = .high
+        ctx.interpolationQuality = .medium
         ctx.draw(cropped, in: CGRect(x: 0, y: 0, width: n, height: n))
 
         var px = [(Float, Float, Float)]()
@@ -53,84 +50,38 @@ enum ArtProcessor {
             px.append((Float(rgba[i]), Float(rgba[i + 1]), Float(rgba[i + 2])))
         }
 
-        let (rawAccent, colourfulness) = analysePalette(px)
+        let palette = analysePalette(px)
         let brightness = px.reduce(Float(0)) { acc, p in
             acc + (0.299 * p.0 + 0.587 * p.1 + 0.114 * p.2) / 255.0
         } / Float(max(px.count, 1))
 
-        // Kawarp tint pass: pull dark regions toward dimmed accent (`art.rs:144-171`)
-        let level = px.reduce(Float(0)) { $0 + max($1.0, max($1.1, $1.2)) } / Float(max(px.count, 1))
-        let tintLuma = 0.299 * rawAccent.0 + 0.587 * rawAccent.1 + 0.114 * rawAccent.2
-        let tintMax = max(rawAccent.0, max(rawAccent.1, rawAccent.2))
-        let k = min(min(tintMaxLuma / max(tintLuma, 1.0), level / max(tintMax, 1.0)), 1.0)
-        let tint = (rawAccent.0 * k, rawAccent.1 * k, rawAccent.2 * k)
-
-        for i in 0..<px.count {
-            let p = px[i]
-            let luma = (0.299 * p.0 + 0.587 * p.1 + 0.114 * p.2) / 255.0
-            let dark = 1.0 - smoothstep(0.0, 0.5, luma)
-            let pull = dark * tintStrength * colourfulness
-            let r = srgbToLinear((p.0 + (tint.0 - p.0) * pull) / 255.0)
-            let g = srgbToLinear((p.1 + (tint.1 - p.1) * pull) / 255.0)
-            let b = srgbToLinear((p.2 + (tint.2 - p.2) * pull) / 255.0)
-            px[i] = (r, g, b)
-        }
-
-        // Three linear-light box-blur passes approximating Kawarp's wide Gaussian (`art.rs:173-175`)
-        for _ in 0..<3 {
-            px = boxBlur(px, n: n, radius: 6)
-        }
-
-        var outBytes = [UInt8](repeating: 255, count: n * n * 4)
-        for i in 0..<px.count {
-            outBytes[i * 4] = linearToSrgb(px[i].0)
-            outBytes[i * 4 + 1] = linearToSrgb(px[i].1)
-            outBytes[i * 4 + 2] = linearToSrgb(px[i].2)
-            outBytes[i * 4 + 3] = 255
-        }
-
-        guard let outProvider = CGDataProvider(data: Data(outBytes) as CFData),
-              let outCG = CGImage(
-                width: n,
-                height: n,
-                bitsPerComponent: 8,
-                bitsPerPixel: 32,
-                bytesPerRow: n * 4,
-                space: colorSpace,
-                bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue),
-                provider: outProvider,
-                decode: nil,
-                shouldInterpolate: true,
-                intent: .defaultIntent
-              ) else {
-            return nil
-        }
-
-        let lifted = liftReadableAccent(rawAccent, colourfulness: colourfulness)
-        let accentColor = Color(
-            red: Double(lifted.0) / 255.0,
-            green: Double(lifted.1) / 255.0,
-            blue: Double(lifted.2) / 255.0
-        )
+        let liftedAccent = liftReadableAccent(palette.accent, colourfulness: palette.colourfulness)
+        let darkPrimary = makeDarkWash(palette.accent, targetMaxLuma: 68.0, colourfulness: palette.colourfulness)
+        let darkSecondary = makeDarkWash(palette.secondary, targetMaxLuma: 46.0, colourfulness: palette.colourfulness)
 
         return ProcessedArt(
-            blurredImage: UIImage(cgImage: outCG),
-            accentColor: accentColor,
+            primaryColor: rgbColor(darkPrimary),
+            secondaryColor: rgbColor(darkSecondary),
+            accentColor: rgbColor(liftedAccent),
             brightness: brightness
         )
     }
 
-    /// 12-hue-bin vividness scorer matching `ytm-rs/src/art.rs:analyse`.
-    static func analysePalette(_ px: [(Float, Float, Float)]) -> (accent: (Float, Float, Float), colourfulness: Float) {
+    /// 12-hue-bin vividness scorer returning the top primary and secondary colors from cover pixels.
+    static func analysePalette(_ px: [(Float, Float, Float)]) -> (
+        accent: (Float, Float, Float),
+        secondary: (Float, Float, Float),
+        colourfulness: Float
+    ) {
         struct Bin {
+            var index: Int
             var weight: Float = 0
             var r: Float = 0
             var g: Float = 0
             var b: Float = 0
-            var count: Int = 0
         }
 
-        var bins = [Bin](repeating: Bin(), count: hueBins)
+        var bins = (0..<hueBins).map { Bin(index: $0) }
         var vividCount = 0
         var totalChroma: Float = 0
 
@@ -161,93 +112,68 @@ enum ArtProcessor {
             bins[binIdx].r += p.0 * score
             bins[binIdx].g += p.1 * score
             bins[binIdx].b += p.2 * score
-            bins[binIdx].count += 1
         }
 
         let avgChroma = totalChroma / Float(max(px.count, 1))
         let colourfulness = min(max((avgChroma - greyscaleThreshold) / 0.25, 0.0), 1.0)
         let vividShare = Float(vividCount) / Float(max(px.count, 1))
 
-        guard colourfulness > 0.01, vividShare >= vividMinShare,
-              let best = bins.max(by: { $0.weight < $1.weight }),
-              best.weight > 0 else {
-            return ((170, 170, 178), 0.0)
+        let ranked = bins.filter { $0.weight > 0 }.sorted { $0.weight > $1.weight }
+        guard colourfulness > 0.01, vividShare >= vividMinShare, let best = ranked.first else {
+            return ((150, 155, 168), (85, 90, 102), 0.0)
         }
 
-        return ((best.r / best.weight, best.g / best.weight, best.b / best.weight), colourfulness)
+        let primaryRGB = (best.r / best.weight, best.g / best.weight, best.b / best.weight)
+
+        // Pick a second distinct hue bin (>= 2 bins away) for rich two-tone dark wash
+        let distinctSecond = ranked.dropFirst().first { bin in
+            let dist = abs(bin.index - best.index)
+            let circular = min(dist, hueBins - dist)
+            return circular >= 2 && bin.weight >= best.weight * 0.18
+        }
+        let secondaryRGB: (Float, Float, Float)
+        if let second = distinctSecond {
+            secondaryRGB = (second.r / second.weight, second.g / second.weight, second.b / second.weight)
+        } else {
+            secondaryRGB = (primaryRGB.0 * 0.62, primaryRGB.1 * 0.62, primaryRGB.2 * 0.72)
+        }
+
+        return (primaryRGB, secondaryRGB, colourfulness)
+    }
+
+    private static func makeDarkWash(
+        _ rgb: (Float, Float, Float),
+        targetMaxLuma: Float,
+        colourfulness: Float
+    ) -> (Float, Float, Float) {
+        guard colourfulness > 0.01 else {
+            return (34, 36, 42)
+        }
+        let luma = max(0.299 * rgb.0 + 0.587 * rgb.1 + 0.114 * rgb.2, 1.0)
+        let scale = min(targetMaxLuma / luma, 0.58)
+        let r = min(max(rgb.0 * scale, 14), 125)
+        let g = min(max(rgb.1 * scale, 14), 125)
+        let b = min(max(rgb.2 * scale, 16), 135)
+        return (r, g, b)
     }
 
     private static func liftReadableAccent(_ rgb: (Float, Float, Float), colourfulness: Float) -> (Float, Float, Float) {
-        guard colourfulness > 0.01 else { return (180, 180, 188) }
+        guard colourfulness > 0.01 else { return (188, 190, 198) }
         let luma = 0.299 * rgb.0 + 0.587 * rgb.1 + 0.114 * rgb.2
         if luma >= minAccentLuma { return rgb }
         let boost = (minAccentLuma - luma) / max(255.0 - luma, 1.0)
         return (
-            min(255, rgb.0 + (255 - rgb.0) * boost * 0.75),
-            min(255, rgb.1 + (255 - rgb.1) * boost * 0.75),
-            min(255, rgb.2 + (255 - rgb.2) * boost * 0.75)
+            min(255, rgb.0 + (255 - rgb.0) * boost * 0.78),
+            min(255, rgb.1 + (255 - rgb.1) * boost * 0.78),
+            min(255, rgb.2 + (255 - rgb.2) * boost * 0.78)
         )
     }
 
-    private static func smoothstep(_ a: Float, _ b: Float, _ x: Float) -> Float {
-        let t = min(max((x - a) / (b - a), 0), 1)
-        return t * t * (3 - 2 * t)
-    }
-
-    private static func srgbToLinear(_ v: Float) -> Float {
-        v <= 0.04045 ? (v / 12.92) : pow((v + 0.055) / 1.055, 2.4)
-    }
-
-    private static func linearToSrgb(_ v: Float) -> UInt8 {
-        let clamped = min(max(v, 0), 1)
-        let srgb = clamped <= 0.0031308 ? (12.92 * clamped) : (1.055 * pow(clamped, 1.0 / 2.4) - 0.055)
-        return UInt8(min(max((srgb * 255.0).rounded(), 0), 255))
-    }
-
-    private static func boxBlur(_ src: [(Float, Float, Float)], n: Int, radius r: Int) -> [(Float, Float, Float)] {
-        guard n > 0, r > 0 else { return src }
-        var scratch = [(Float, Float, Float)](repeating: (0, 0, 0), count: src.count)
-        var out = [(Float, Float, Float)](repeating: (0, 0, 0), count: src.count)
-        let d = Float(2 * r + 1)
-        let edge = n - 1
-
-        for y in 0..<n {
-            var sum: (Float, Float, Float) = (0, 0, 0)
-            for offset in -r...r {
-                let x = min(max(offset, 0), edge)
-                let p = src[y * n + x]
-                sum.0 += p.0; sum.1 += p.1; sum.2 += p.2
-            }
-            for x in 0..<n {
-                scratch[y * n + x] = (sum.0 / d, sum.1 / d, sum.2 / d)
-                if x + 1 < n {
-                    let leave = min(max(x - r, 0), edge)
-                    let enter = min(max(x + r + 1, 0), edge)
-                    let a = src[y * n + leave]
-                    let b = src[y * n + enter]
-                    sum.0 += b.0 - a.0; sum.1 += b.1 - a.1; sum.2 += b.2 - a.2
-                }
-            }
-        }
-
-        for x in 0..<n {
-            var sum: (Float, Float, Float) = (0, 0, 0)
-            for offset in -r...r {
-                let y = min(max(offset, 0), edge)
-                let p = scratch[y * n + x]
-                sum.0 += p.0; sum.1 += p.1; sum.2 += p.2
-            }
-            for y in 0..<n {
-                out[y * n + x] = (sum.0 / d, sum.1 / d, sum.2 / d)
-                if y + 1 < n {
-                    let leave = min(max(y - r, 0), edge)
-                    let enter = min(max(y + r + 1, 0), edge)
-                    let a = scratch[leave * n + x]
-                    let b = scratch[enter * n + x]
-                    sum.0 += b.0 - a.0; sum.1 += b.1 - a.1; sum.2 += b.2 - a.2
-                }
-            }
-        }
-        return out
+    private static func rgbColor(_ rgb: (Float, Float, Float)) -> Color {
+        Color(
+            red: Double(rgb.0) / 255.0,
+            green: Double(rgb.1) / 255.0,
+            blue: Double(rgb.2) / 255.0
+        )
     }
 }

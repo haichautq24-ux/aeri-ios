@@ -36,6 +36,7 @@ struct SearchView: View {
 
     @Environment(AudioPlayerManager.self) private var player
     @Environment(SettingsStore.self) private var settings
+    @Environment(SearchHistoryStore.self) private var searchHistory
 
     @State private var query = ""
     @State private var selectedTab: FilterTab = .all
@@ -85,6 +86,7 @@ struct SearchView: View {
                     ContentUnavailableView("Tìm kiếm thất bại", systemImage: "exclamationmark.triangle", description: Text(errorMessage))
                         .padding(.top, 40)
                 } else if trimmed.isEmpty {
+                    recentSearchedSongsSection
                     browseQuickGrid
                 } else if !hasSubmittedFullSearch {
                     liveSuggestionsContent
@@ -149,6 +151,7 @@ struct SearchView: View {
                     VStack(spacing: 0) {
                         ForEach(Array(suggestions.instantSongs.enumerated()), id: \.element.id) { idx, track in
                             Button {
+                                searchHistory.recordTappedSong(track)
                                 player.play(track: track, inQueue: suggestions.instantSongs)
                             } label: {
                                 HStack(spacing: 12) {
@@ -251,6 +254,78 @@ struct SearchView: View {
         }
     }
 
+    // MARK: - Recent Searched Songs (saved whenever user taps a song in Search)
+
+    @ViewBuilder
+    private var recentSearchedSongsSection: some View {
+        if !searchHistory.recentTracks.isEmpty {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Text("Tìm kiếm gần đây")
+                        .font(.title3.bold())
+                        .foregroundStyle(.white)
+                    Spacer()
+                    Button("Xóa tất cả") {
+                        withAnimation(.easeOut(duration: 0.2)) {
+                            searchHistory.clearAll()
+                        }
+                    }
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.white.opacity(0.65))
+                }
+                .padding(.horizontal)
+
+                VStack(spacing: 0) {
+                    ForEach(Array(searchHistory.recentTracks.prefix(10).enumerated()), id: \.element.id) { idx, track in
+                        HStack(spacing: 12) {
+                            Button {
+                                searchHistory.recordTappedSong(track)
+                                player.play(track: track, inQueue: searchHistory.recentTracks)
+                            } label: {
+                                HStack(spacing: 12) {
+                                    ArtworkImage(url: track.highResArtworkURL ?? track.thumbnailURL, size: 46, cornerRadius: 8)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(track.title)
+                                            .font(.subheadline.weight(.semibold))
+                                            .foregroundStyle(player.currentTrack?.id == track.id ? settings.accentColor : .white)
+                                            .lineLimit(1)
+                                        Text(track.artistLine)
+                                            .font(.caption)
+                                            .foregroundStyle(.white.opacity(0.65))
+                                            .lineLimit(1)
+                                    }
+                                    Spacer(minLength: 4)
+                                }
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+
+                            Button {
+                                withAnimation(.easeOut(duration: 0.2)) {
+                                    searchHistory.removeSong(id: track.id)
+                                }
+                            } label: {
+                                Image(systemName: "xmark")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.white.opacity(0.45))
+                                    .frame(width: 28, height: 28)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        .padding(.vertical, 8)
+                        .padding(.horizontal, 12)
+
+                        if idx < min(searchHistory.recentTracks.count, 10) - 1 {
+                            Divider().background(.white.opacity(0.1)).padding(.leading, 70)
+                        }
+                    }
+                }
+                .background(.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .padding(.horizontal)
+            }
+        }
+    }
+
     // MARK: - Quick Categories & Full Search Results
 
     private var browseQuickGrid: some View {
@@ -316,6 +391,7 @@ struct SearchView: View {
                 VStack(spacing: 0) {
                     ForEach(Array(list.enumerated()), id: \.element.id) { idx, track in
                         TrackRowView(track: track) {
+                            searchHistory.recordTappedSong(track)
                             player.play(track: track, inQueue: visibleSongs)
                         }
                         if idx < list.count - 1 {
@@ -366,7 +442,10 @@ struct SearchView: View {
 
         switch card.target {
         case let .song(track):
-            Button { player.play(track: track) } label: { content }
+            Button {
+                searchHistory.recordTappedSong(track)
+                player.play(track: track)
+            } label: { content }
                 .buttonStyle(.plain)
         case .album, .playlist, .artist, .mood, .autoPlaylist:
             NavigationLink(value: card.target) { content }

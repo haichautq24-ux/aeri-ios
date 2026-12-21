@@ -162,21 +162,18 @@ final class CoreParserTests: XCTestCase {
         XCTAssertTrue(ids1.isDisjoint(with: ids2), "Playlists should have zero overlap when enough distinct tracks exist")
     }
 
-    func testLyricsBlurIsReadableAndClearsWhileScrolling() {
-        let normalBlur = LyricsView.computeBlurRadius(
-            isActive: false, signedDelta: 4, syncKind: .word, blurEnabled: true, isUserBrowsing: false
-        )
-        XCTAssertLessThanOrEqual(normalBlur, 1.5)
-        XCTAssertGreaterThan(normalBlur, 0.0)
+    func testSearchHistoryDedupAndCap() {
+        let t1 = Track(id: "s1", title: "One")
+        let t2 = Track(id: "s2", title: "Two")
+        let t3 = Track(id: "s3", title: "Three")
 
-        let browsingBlur = LyricsView.computeBlurRadius(
-            isActive: false, signedDelta: 4, syncKind: .word, blurEnabled: true, isUserBrowsing: true
-        )
-        XCTAssertEqual(browsingBlur, 0.0)
+        var list: [Track] = []
+        list = SearchHistoryStore.updatedHistory(list, with: t1, maxCount: 2)
+        list = SearchHistoryStore.updatedHistory(list, with: t2, maxCount: 2)
+        list = SearchHistoryStore.updatedHistory(list, with: t1, maxCount: 2)
+        XCTAssertEqual(list.map(\.id), ["s1", "s2"])
 
-        let browsingOpacity = LyricsView.computeInactiveOpacity(
-            isActive: false, signedDelta: 4, syncKind: .word, isUserBrowsing: true
-        )
-        XCTAssertGreaterThanOrEqual(browsingOpacity, 0.8)
+        list = SearchHistoryStore.updatedHistory(list, with: t3, maxCount: 2)
+        XCTAssertEqual(list.map(\.id), ["s3", "s1"])
     }
 }

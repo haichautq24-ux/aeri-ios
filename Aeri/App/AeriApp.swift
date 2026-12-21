@@ -81,6 +81,7 @@ struct AeriApp: App {
     @State private var settings = SettingsStore.shared
     @State private var history = ListeningHistoryStore.shared
     @State private var recommendations = RecommendationEngine.shared
+    @State private var searchHistory = SearchHistoryStore.shared
 
     var body: some Scene {
         WindowGroup {
@@ -91,6 +92,7 @@ struct AeriApp: App {
                 .environment(settings)
                 .environment(history)
                 .environment(recommendations)
+                .environment(searchHistory)
                 .tint(settings.accentColor)
                 .preferredColorScheme(.dark)
                 .task {
