@@ -22,14 +22,19 @@ on:
 
 jobs:
   build-ipa:
-    runs-on: macos-26
+    runs-on: macos-15
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Verify Xcode 26 environment
+      - name: Select Xcode 26 environment
         run: |
+          XCODE_26=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -n "$XCODE_26" ]; then
+            echo "Selecting $XCODE_26"
+            sudo xcode-select -s "$XCODE_26/Contents/Developer"
+          fi
           xcodebuild -version
           xcodebuild -showsdks | grep -i iphoneos || true
 
@@ -49,7 +54,7 @@ jobs:
           import json, sys
           data = json.load(sys.stdin)
           for runtime, devs in sorted(data.get("devices", {}).items(), reverse=True):
-              if "iOS" in runtime:
+              if "iOS-26" in runtime or "iOS-27" in runtime:
                   for d in devs:
                       if "iPhone" in d.get("name", "") and d.get("isAvailable"):
                           print(d["udid"])
@@ -65,7 +70,14 @@ jobs:
               CODE_SIGNING_REQUIRED=NO \
               CODE_SIGNING_ALLOWED=YES
           else
-            echo "No iOS Simulator found; skipping simulator test run."
+            echo "No iOS 26 Simulator runtime preinstalled; compiling Aeri + AeriTests for generic iOS Simulator."
+            xcodebuild build-for-testing \
+              -project Aeri.xcodeproj \
+              -scheme Aeri \
+              -destination "generic/platform=iOS Simulator" \
+              CODE_SIGN_IDENTITY="" \
+              CODE_SIGNING_REQUIRED=NO \
+              CODE_SIGNING_ALLOWED=YES
           fi
 
       - name: Detect signing mode
