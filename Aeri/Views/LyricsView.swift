@@ -1,18 +1,21 @@
 import SwiftUI
+import UIKit
 
-/// Authentic 120fps Apple Music / Aeri real-time Karaoke renderer (`ytm-rs/src/ui/karaoke.rs`):
-/// - Runs real-time left-to-right glowing word sweep for BOTH word-synced (TTML) AND line-synced (LRC) lyrics
-/// - +150 ms richsync lead / +115 ms line-sync lead
-/// - Smooth -3.5 pt vertical word lift + decaying white bloom glow + long-word swell (> 1.5 s)
-/// - 6-step Apple Music depth blur (`[2.0, 3.5, 5.0, 6.5, 8.0, 9.5]`) & `cubic-bezier(0.86, 0, 0.2, 1)` scroll
-/// - 3-dot sequential filling instrumental breaks (`paint_break`)
+/// High-efficiency 120fps Apple Music Karaoke lyrics view:
+/// - Light, always-readable depth blur (0.4 – 1.4 pt) that clears to 0 pt instantly when scrolling so
+///   the listener can read and tap any line to seek effortlessly.
+/// - Isolates 120fps `TimelineView(.animation)` strictly to the SINGLE active singing line with stable
+///   word indices (zero per-frame UUID churn, zero full-ScrollView re-renders).
 struct LyricsView: View {
     @Environment(AudioPlayerManager.self) private var player
     @Environment(SettingsStore.self) private var settings
 
     private static let richSyncLeadSec: Double = 0.150
     private static let lineSyncLeadSec: Double = 0.115
-    private static let upcomingBlurSteps: [CGFloat] = [2.0, 3.5, 5.0, 6.5, 8.0, 9.5]
+
+    /// True while the user is manually scrolling/browsing to find a line to tap & seek.
+    @State private var isUserBrowsing = false
+    @State private var resumeAutoScrollTask: Task<Void, Never>?
 
     var body: some View {
         Group {
@@ -25,15 +28,12 @@ struct LyricsView: View {
                         .foregroundStyle(.white.opacity(0.7))
                 }
             } else if let lyrics = player.currentLyrics {
-                let paused = !player.isPlaying || settings.reduceAnimations
-                TimelineView(.animation(paused: paused)) { _ in
-                    let lead = (lyrics.syncKind == .word) ? Self.richSyncLeadSec : Self.lineSyncLeadSec
-                    let clockSec = player.livePlaybackTime() + settings.lyricsOffsetSeconds + lead
-                    let clockMs = Int(clockSec * 1000)
-                    let activeIdx = activeLineIndex(in: lyrics, atMs: clockMs)
-
-                    lyricsScrollContent(lyrics: lyrics, clockSec: clockSec, activeIdx: activeIdx)
-                }
+                let lead = (lyrics.syncKind == .word) ? Self.richSyncLeadSec : Self.lineSyncLeadSec
+                let activeIdx = activeLineIndex(
+                    in: lyrics,
+                    atMs: Int((player.currentTime + settings.lyricsOffsetSeconds + lead) * 1000)
+                )
+                lyricsScrollContent(lyrics: lyrics, leadSec: lead, activeIdx: activeIdx)
             } else {
                 ContentUnavailableView(
                     "Chưa có lời bài hát",
@@ -42,28 +42,42 @@ struct LyricsView: View {
                 )
             }
         }
+        .onDisappear {
+            resumeAutoScrollTask?.cancel()
+        }
     }
 
-    private func lyricsScrollContent(lyrics: LyricsResult, clockSec: Double, activeIdx: Int?) -> some View {
+    private func lyricsScrollContent(lyrics: LyricsResult, leadSec: Double, activeIdx: Int?) -> some View {
         ScrollViewReader { proxy in
             ScrollView(showsIndicators: false) {
-                LazyVStack(alignment: .leading, spacing: 26) {
+                LazyVStack(alignment: .leading, spacing: 24) {
                     ForEach(Array(lyrics.lines.enumerated()), id: \.element.id) { index, line in
                         let isActive = (lyrics.syncKind != .unsynced && index == activeIdx)
                         let signedDelta = activeIdx.map { index - $0 } ?? 0
+
                         lyricRow(
                             line: line,
                             isActive: isActive,
                             signedDelta: signedDelta,
                             syncKind: lyrics.syncKind,
-                            clockSec: clockSec
+                            leadSec: leadSec
                         )
                         .id(line.id)
                         .contentShape(Rectangle())
                         .onTapGesture {
-                            if lyrics.syncKind != .unsynced {
-                                let target = Double(line.startMs) / 1000.0 - settings.lyricsOffsetSeconds
-                                player.seek(to: max(0, target))
+                            guard lyrics.syncKind != .unsynced else { return }
+                            let feedback = UIImpactFeedbackGenerator(style: .light)
+                            feedback.impactOccurred()
+
+                            resumeAutoScrollTask?.cancel()
+                            withAnimation(.easeOut(duration: 0.22)) {
+                                isUserBrowsing = false
+                            }
+                            let target = Double(line.startMs) / 1000.0 - settings.lyricsOffsetSeconds
+                            player.seek(to: max(0, target))
+
+                            withAnimation(.spring(response: 0.48, dampingFraction: 0.88)) {
+                                proxy.scrollTo(line.id, anchor: .center)
                             }
                         }
                     }
@@ -71,16 +85,33 @@ struct LyricsView: View {
                     Text("Nguồn lời bài hát: \(lyrics.providerName)")
                         .font(.caption)
                         .foregroundStyle(.white.opacity(0.45))
-                        .padding(.top, 20)
+                        .padding(.top, 18)
                 }
-                .padding(.vertical, 88)
+                .padding(.vertical, 84)
+            }
+            .onScrollPhaseChange { _, newPhase in
+                switch newPhase {
+                case .interacting, .decelerating:
+                    resumeAutoScrollTask?.cancel()
+                    if !isUserBrowsing {
+                        withAnimation(.easeOut(duration: 0.2)) {
+                            isUserBrowsing = true
+                        }
+                    }
+                case .idle:
+                    if isUserBrowsing {
+                        scheduleAutoScrollResume(proxy: proxy, lyrics: lyrics, activeIdx: activeIdx)
+                    }
+                default:
+                    break
+                }
             }
             .mask(
                 LinearGradient(
                     stops: [
                         .init(color: .clear, location: 0.0),
-                        .init(color: .black, location: 0.14),
-                        .init(color: .black, location: 0.84),
+                        .init(color: .black, location: 0.11),
+                        .init(color: .black, location: 0.89),
                         .init(color: .clear, location: 1.0)
                     ],
                     startPoint: .top,
@@ -88,13 +119,28 @@ struct LyricsView: View {
                 )
             )
             .onChange(of: activeIdx) { _, newIndex in
-                guard let newIndex, lyrics.lines.indices.contains(newIndex) else { return }
-                let scrollDur = (settings.themeStyle == .appleMusic ? 0.45 : 0.72) / max(settings.animationSpeed, 0.25)
-                let curve: Animation = settings.reduceAnimations
+                guard !isUserBrowsing, let newIndex, lyrics.lines.indices.contains(newIndex) else { return }
+                let scrollAnimation: Animation = settings.reduceAnimations
                     ? .easeOut(duration: 0.15)
-                    : .timingCurve(0.86, 0.0, 0.2, 1.0, duration: scrollDur)
-                withAnimation(curve) {
+                    : .spring(response: 0.56 / max(settings.animationSpeed, 0.25), dampingFraction: 0.88)
+                withAnimation(scrollAnimation) {
                     proxy.scrollTo(lyrics.lines[newIndex].id, anchor: .center)
+                }
+            }
+        }
+    }
+
+    private func scheduleAutoScrollResume(proxy: ScrollViewProxy, lyrics: LyricsResult, activeIdx: Int?) {
+        resumeAutoScrollTask?.cancel()
+        resumeAutoScrollTask = Task {
+            try? await Task.sleep(for: .seconds(4.0))
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeInOut(duration: 0.35)) {
+                isUserBrowsing = false
+            }
+            if let idx = activeIdx, lyrics.lines.indices.contains(idx) {
+                withAnimation(.spring(response: 0.56, dampingFraction: 0.88)) {
+                    proxy.scrollTo(lyrics.lines[idx].id, anchor: .center)
                 }
             }
         }
@@ -106,63 +152,95 @@ struct LyricsView: View {
         isActive: Bool,
         signedDelta: Int,
         syncKind: LyricsSyncKind,
-        clockSec: Double
+        leadSec: Double
     ) -> some View {
-        let blur = blurRadius(isActive: isActive, signedDelta: signedDelta, syncKind: syncKind)
-        let lineScale: CGFloat = (syncKind == .unsynced || isActive) ? 1.0 : 0.95
-        let scaleDur = 0.166 / max(settings.animationSpeed, 0.25)
+        let blur = Self.computeBlurRadius(
+            isActive: isActive,
+            signedDelta: signedDelta,
+            syncKind: syncKind,
+            blurEnabled: settings.blurInactiveLyrics,
+            isUserBrowsing: isUserBrowsing
+        )
+        let lineScale: CGFloat = (syncKind == .unsynced || isActive || isUserBrowsing) ? 1.0 : 0.96
 
         Group {
             if line.isInstrumental {
-                InstrumentalDotsRow(
-                    line: line,
-                    isActive: isActive,
-                    clockSec: clockSec,
-                    blur: blur
-                )
-            } else if isActive && syncKind != .unsynced {
-                // Real-time word-by-word sweep for BOTH native word-synced (TTML) and line-synced (LRC)
-                let spans = (syncKind == .word && !line.words.isEmpty)
-                    ? line.words
-                    : Self.synthesizeWordTimings(for: line)
-
-                WordWrapFlowLayout(horizontalSpacing: 0, verticalSpacing: 4) {
-                    ForEach(spans) { word in
-                        KaraokeWordSpan(
-                            word: word,
-                            clockSec: clockSec,
-                            fontSize: settings.lyricsFontScale.activeSize,
-                            enableGlow: settings.lyricsWordGlow,
-                            reduceMotion: settings.reduceAnimations
-                        )
-                    }
+                if isActive {
+                    ActiveInstrumentalDotsView(line: line, leadSec: leadSec)
+                } else {
+                    StaticInstrumentalDotsView(blur: blur, isUserBrowsing: isUserBrowsing)
                 }
+            } else if isActive && syncKind != .unsynced {
+                ActiveKaraokeLineView(
+                    line: line,
+                    syncKind: syncKind,
+                    leadSec: leadSec
+                )
             } else {
-                let isPast = signedDelta < 0
-                let opacity: Double = {
-                    if syncKind == .unsynced || isActive { return 1.0 }
-                    return isPast ? 0.22 : 0.34
-                }()
-
+                let opacity = Self.computeInactiveOpacity(
+                    isActive: isActive,
+                    signedDelta: signedDelta,
+                    syncKind: syncKind,
+                    isUserBrowsing: isUserBrowsing
+                )
                 Text(line.text)
-                    .font(.system(size: isActive ? settings.lyricsFontScale.activeSize : settings.lyricsFontScale.inactiveSize, weight: .bold))
+                    .font(.system(size: settings.lyricsFontScale.inactiveSize, weight: .bold))
                     .foregroundStyle(.white.opacity(opacity))
                     .lineSpacing(5)
                     .blur(radius: blur)
             }
         }
         .scaleEffect(lineScale, anchor: .leading)
-        .animation(settings.reduceAnimations ? nil : .easeOut(duration: scaleDur), value: isActive)
+        .animation(
+            settings.reduceAnimations ? nil : .spring(response: 0.34 / max(settings.animationSpeed, 0.25), dampingFraction: 0.86),
+            value: isActive
+        )
+        .animation(.easeOut(duration: 0.22), value: isUserBrowsing)
     }
 
-    /// Synthesizes smooth character-weighted word timings for line-synced (LRC) lyrics so
-    /// Apple Music's running glowing text effect works smoothly even on songs without TTML word tags.
+    /// Subtle, always-legible depth blur (capped at 1.4 pt) that drops immediately to 0 pt while scrolling.
+    nonisolated static func computeBlurRadius(
+        isActive: Bool,
+        signedDelta: Int,
+        syncKind: LyricsSyncKind,
+        blurEnabled: Bool,
+        isUserBrowsing: Bool
+    ) -> CGFloat {
+        guard blurEnabled, syncKind != .unsynced, !isActive, !isUserBrowsing else { return 0 }
+        let dist = abs(signedDelta)
+        switch dist {
+        case 0: return 0
+        case 1: return 0.45
+        case 2: return 0.95
+        default: return 1.35
+        }
+    }
+
+    nonisolated static func computeInactiveOpacity(
+        isActive: Bool,
+        signedDelta: Int,
+        syncKind: LyricsSyncKind,
+        isUserBrowsing: Bool
+    ) -> Double {
+        if syncKind == .unsynced || isActive { return 1.0 }
+        if isUserBrowsing { return 0.86 }
+        let dist = abs(signedDelta)
+        if signedDelta < 0 {
+            return dist == 1 ? 0.50 : 0.40
+        }
+        switch dist {
+        case 1: return 0.62
+        case 2: return 0.52
+        default: return 0.42
+        }
+    }
+
+    /// Synthesizes smooth character-weighted word timings for line-synced (LRC) lyrics.
     nonisolated static func synthesizeWordTimings(for line: LyricLine) -> [LyricWord] {
         let tokens = line.text.split(separator: " ", omittingEmptySubsequences: true).map(String.init)
         guard !tokens.isEmpty else { return [] }
 
         let totalChars = max(tokens.reduce(0) { $0 + max($1.count, 1) }, 1)
-        // Cap estimated active singing duration so long instrumental tails after a short line don't crawl
         let naturalSingMs = max(1400, min(line.durationMs, totalChars * 95))
         let activeWindowMs = max(500, min(line.durationMs, naturalSingMs))
 
@@ -187,23 +265,58 @@ struct LyricsView: View {
         return words
     }
 
-    private func blurRadius(isActive: Bool, signedDelta: Int, syncKind: LyricsSyncKind) -> CGFloat {
-        guard settings.blurInactiveLyrics, syncKind != .unsynced, !isActive else { return 0 }
-        if signedDelta < 0 {
-            return 4.5
-        }
-        let stepIdx = min(max(signedDelta - 1, 0), Self.upcomingBlurSteps.count - 1)
-        return Self.upcomingBlurSteps[stepIdx] * 0.65
-    }
-
     private func activeLineIndex(in lyrics: LyricsResult, atMs ms: Int) -> Int? {
         guard lyrics.syncKind != .unsynced else { return nil }
         return lyrics.lines.lastIndex(where: { $0.startMs <= ms })
     }
 }
 
-/// Renders one timed karaoke word with Apple Music / Aeri's real-time left-to-right soft gradient sweep,
-/// `-3.5 pt` upward lift, long-word swell (`> 1.5 s`), and decaying bloom shadow at 120fps.
+/// Owns the 120fps `TimelineView` exclusively for the ONE active singing line,
+/// precomputing stable word spans once per line for butter-smooth zero-jank animation.
+private struct ActiveKaraokeLineView: View {
+    @Environment(AudioPlayerManager.self) private var player
+    @Environment(SettingsStore.self) private var settings
+
+    let line: LyricLine
+    let syncKind: LyricsSyncKind
+    let leadSec: Double
+
+    private let words: [LyricWord]
+
+    init(line: LyricLine, syncKind: LyricsSyncKind, leadSec: Double) {
+        self.line = line
+        self.syncKind = syncKind
+        self.leadSec = leadSec
+        if syncKind == .word && !line.words.isEmpty {
+            self.words = line.words
+        } else {
+            self.words = LyricsView.synthesizeWordTimings(for: line)
+        }
+    }
+
+    var body: some View {
+        let paused = !player.isPlaying || settings.reduceAnimations
+        TimelineView(.animation(paused: paused)) { _ in
+            let clockSec = player.livePlaybackTime() + settings.lyricsOffsetSeconds + leadSec
+
+            WordWrapFlowLayout(horizontalSpacing: 0, verticalSpacing: 5) {
+                ForEach(Array(words.enumerated()), id: \.offset) { _, word in
+                    KaraokeWordSpan(
+                        word: word,
+                        clockSec: clockSec,
+                        fontSize: settings.lyricsFontScale.activeSize,
+                        enableGlow: settings.lyricsWordGlow,
+                        reduceMotion: settings.reduceAnimations
+                    )
+                }
+            }
+            .compositingGroup()
+        }
+    }
+}
+
+/// Renders one timed karaoke word with silky smoothstep gradient sweep (18% feathered edge),
+/// gentle -2.5 pt float lift, long-word swell, and soft decaying bloom glow at 120fps.
 private struct KaraokeWordSpan: View {
     let word: LyricWord
     let clockSec: Double
@@ -213,41 +326,44 @@ private struct KaraokeWordSpan: View {
 
     var body: some View {
         let start = Double(word.startMs) / 1000.0
-        let dur = max(Double(word.durationMs) / 1000.0, 0.08)
+        let dur = max(Double(word.durationMs) / 1000.0, 0.10)
 
-        let lead = dur * 0.10
-        let swipeDur = max(dur * 1.45, 0.14)
-        let swipeProgress = min(max((clockSec - (start - lead)) / swipeDur, 0.0), 1.0)
+        let lead = dur * 0.08
+        let swipeDur = max(dur * 1.35, 0.16)
+        let rawProgress = min(max((clockSec - (start - lead)) / swipeDur, 0.0), 1.0)
+        // Smoothstep easing prevents harsh linear starts/stops
+        let smoothProgress = rawProgress * rawProgress * (3.0 - 2.0 * rawProgress)
 
-        let edgeStart = -0.18 + 1.52 * swipeProgress
-        let edgeEnd = -0.06 + 1.52 * swipeProgress
+        // Wide 18% soft feathered edge sweeping smoothly from left to right
+        let edgeStart = -0.22 + 1.44 * smoothProgress
+        let edgeEnd = -0.04 + 1.44 * smoothProgress
         let stop0 = min(max(edgeStart, 0.0), 1.0)
         let stop1 = min(max(edgeEnd, stop0 + 0.001), 1.0)
 
         let elapsedSinceStart = clockSec - start
-        let riseT = min(max(elapsedSinceStart / 0.22, 0.0), 1.0)
+        let riseT = min(max(elapsedSinceStart / 0.26, 0.0), 1.0)
         let easedRise = 1.0 - pow(1.0 - riseT, 3.0)
-        let liftY: CGFloat = reduceMotion ? 0 : CGFloat(-3.5 * easedRise)
+        let liftY: CGFloat = reduceMotion ? 0 : CGFloat(-2.5 * easedRise)
         let isLongWord = dur >= 1.5 && elapsedSinceStart > 0 && elapsedSinceStart < dur * 1.2
         let wordScale: CGFloat = (isLongWord && !reduceMotion)
-            ? CGFloat(1.0 + 0.045 * sin(min(elapsedSinceStart / dur, 1.0) * .pi))
+            ? CGFloat(1.0 + 0.035 * sin(min(elapsedSinceStart / dur, 1.0) * .pi))
             : 1.0
 
-        let glowDuration = max(dur * 1.2, 1.2)
+        let glowDuration = max(dur * 1.25, 1.2)
         let glowDecay = elapsedSinceStart >= 0 ? max(0.0, 1.0 - (elapsedSinceStart / glowDuration)) : 0.0
-        let glowOpacity = enableGlow ? (0.68 * glowDecay * (swipeProgress > 0.02 ? 1.0 : 0.0)) : 0.0
+        let glowOpacity = enableGlow ? (0.58 * glowDecay * (smoothProgress > 0.02 ? 1.0 : 0.0)) : 0.0
 
         let effectiveSize = word.isBackground ? fontSize * 0.72 : fontSize
 
         ZStack(alignment: .leading) {
             Text(word.text)
                 .font(.system(size: effectiveSize, weight: .bold))
-                .foregroundStyle(.white.opacity(0.26))
+                .foregroundStyle(.white.opacity(0.32))
 
             Text(word.text)
                 .font(.system(size: effectiveSize, weight: .bold))
                 .foregroundStyle(.white)
-                .shadow(color: .white.opacity(glowOpacity), radius: 11)
+                .shadow(color: .white.opacity(glowOpacity), radius: 10)
                 .mask {
                     LinearGradient(
                         stops: [
@@ -263,30 +379,50 @@ private struct KaraokeWordSpan: View {
         }
         .scaleEffect(wordScale)
         .offset(y: liftY)
-        .drawingGroup()
     }
 }
 
-private struct InstrumentalDotsRow: View {
+private struct ActiveInstrumentalDotsView: View {
+    @Environment(AudioPlayerManager.self) private var player
+    @Environment(SettingsStore.self) private var settings
+
     let line: LyricLine
-    let isActive: Bool
-    let clockSec: Double
-    let blur: CGFloat
+    let leadSec: Double
 
     var body: some View {
-        let start = Double(line.startMs) / 1000.0
-        let dur = max(Double(line.durationMs) / 1000.0, 0.5)
-        let progress = isActive ? min(max((clockSec - start) / dur, 0.0), 1.0) : 0.0
+        let paused = !player.isPlaying || settings.reduceAnimations
+        TimelineView(.animation(paused: paused)) { _ in
+            let clockSec = player.livePlaybackTime() + settings.lyricsOffsetSeconds + leadSec
+            let start = Double(line.startMs) / 1000.0
+            let dur = max(Double(line.durationMs) / 1000.0, 0.5)
+            let progress = min(max((clockSec - start) / dur, 0.0), 1.0)
 
+            HStack(spacing: 11) {
+                ForEach(0..<3, id: \.self) { i in
+                    let fill = min(max(progress * 3.0 - Double(i), 0.0), 1.0)
+                    let dotScale = 0.85 + 0.25 * fill
+                    Circle()
+                        .fill(.white.opacity(0.28 + 0.72 * fill))
+                        .frame(width: 11, height: 11)
+                        .scaleEffect(dotScale)
+                        .shadow(color: .white.opacity(fill * 0.65), radius: 7)
+                }
+            }
+            .padding(.vertical, 6)
+        }
+    }
+}
+
+private struct StaticInstrumentalDotsView: View {
+    let blur: CGFloat
+    let isUserBrowsing: Bool
+
+    var body: some View {
         HStack(spacing: 11) {
-            ForEach(0..<3, id: \.self) { i in
-                let fill = isActive ? min(max(progress * 3.0 - Double(i), 0.0), 1.0) : 0.0
-                let dotScale = 0.85 + 0.25 * fill
+            ForEach(0..<3, id: \.self) { _ in
                 Circle()
-                    .fill(.white.opacity(0.25 + 0.75 * fill))
-                    .frame(width: 11, height: 11)
-                    .scaleEffect(dotScale)
-                    .shadow(color: .white.opacity(fill * 0.65), radius: 7)
+                    .fill(.white.opacity(isUserBrowsing ? 0.55 : 0.28))
+                    .frame(width: 10, height: 10)
             }
         }
         .padding(.vertical, 6)
@@ -296,7 +432,7 @@ private struct InstrumentalDotsRow: View {
 
 private struct WordWrapFlowLayout: Layout {
     var horizontalSpacing: CGFloat = 0
-    var verticalSpacing: CGFloat = 4
+    var verticalSpacing: CGFloat = 5
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         let maxWidth = proposal.width ?? 320

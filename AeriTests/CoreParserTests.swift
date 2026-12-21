@@ -161,4 +161,22 @@ final class CoreParserTests: XCTestCase {
         XCTAssertEqual(ids2.count, 8)
         XCTAssertTrue(ids1.isDisjoint(with: ids2), "Playlists should have zero overlap when enough distinct tracks exist")
     }
+
+    func testLyricsBlurIsReadableAndClearsWhileScrolling() {
+        let normalBlur = LyricsView.computeBlurRadius(
+            isActive: false, signedDelta: 4, syncKind: .word, blurEnabled: true, isUserBrowsing: false
+        )
+        XCTAssertLessThanOrEqual(normalBlur, 1.5)
+        XCTAssertGreaterThan(normalBlur, 0.0)
+
+        let browsingBlur = LyricsView.computeBlurRadius(
+            isActive: false, signedDelta: 4, syncKind: .word, blurEnabled: true, isUserBrowsing: true
+        )
+        XCTAssertEqual(browsingBlur, 0.0)
+
+        let browsingOpacity = LyricsView.computeInactiveOpacity(
+            isActive: false, signedDelta: 4, syncKind: .word, isUserBrowsing: true
+        )
+        XCTAssertGreaterThanOrEqual(browsingOpacity, 0.8)
+    }
 }

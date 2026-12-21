@@ -143,8 +143,8 @@ struct SettingsView: View {
                 if matches("lời bài hát lyrics karaoke làm mờ phát sáng độ trễ cỡ chữ") {
                     Section("Lời bài hát") {
                         settingToggle(
-                            title: "Làm mờ dòng không hát",
-                            subtitle: "Tạo chiều sâu tập trung vào câu đang hát giống Apple Music / Aeri.",
+                            title: "Làm mờ nhẹ dòng không hát",
+                            subtitle: "Giữ chữ luôn rõ để dễ bấm tua và tự bỏ mờ hoàn toàn khi bạn cuộn lời.",
                             isOn: $settings.blurInactiveLyrics
                         )
                         settingToggle(
