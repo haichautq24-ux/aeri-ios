@@ -1,4 +1,4 @@
-name: Build LouisMeow iOS 26 IPA
+name: Build Vybe iOS 26 IPA
 
 on:
   push:
@@ -195,7 +195,7 @@ jobs:
             -exportOptionsPlist "$PWD/build/ExportOptions.plist" \
             -exportPath "$PWD/build/output"
 
-          mv build/output/*.ipa build/output/LouisMeow-iOS26-signed.ipa
+          mv build/output/*.ipa build/output/Vybe-iOS26-signed.ipa
           codesign -dv --verbose=2 "$PWD/build/Aeri.xcarchive/Products/Applications/Aeri.app" || true
 
       - name: Build Unsigned IPA (for Sideloadly / SideStore / AltServer / local zsign)
@@ -222,8 +222,8 @@ jobs:
 
           APP_PATH="$PWD/build/DerivedData/Build/Products/Release-iphoneos/Aeri.app"
           cp -R "$APP_PATH" build/Payload/Aeri.app
-          (cd build && zip -r -9 output/LouisMeow-iOS26-unsigned.ipa Payload)
-          ls -lh build/output/LouisMeow-iOS26-unsigned.ipa
+          (cd build && zip -r -9 output/Vybe-iOS26-unsigned.ipa Payload)
+          ls -lh build/output/Vybe-iOS26-unsigned.ipa
 
       - name: Clean up signing keychain
         if: always() && steps.sign_mode.outputs.mode == 'signed'
@@ -234,6 +234,6 @@ jobs:
       - name: Upload IPA artifact
         uses: actions/upload-artifact@v4
         with:
-          name: LouisMeow-iOS26-${{ steps.sign_mode.outputs.mode }}-ipa
+          name: Vybe-iOS26-${{ steps.sign_mode.outputs.mode }}-ipa
           path: build/output/*.ipa
           retention-days: 30

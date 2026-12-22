@@ -483,7 +483,7 @@ struct NowPlayingView: View {
 
             Divider()
 
-            Button("Cài đặt LouisMeow", systemImage: "gearshape") {
+            Button("Cài đặt Vybe", systemImage: "gearshape") {
                 showSettings = true
             }
         } label: {

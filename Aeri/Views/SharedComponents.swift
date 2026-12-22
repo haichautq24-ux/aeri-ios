@@ -80,7 +80,7 @@ struct AeriToolbarButtons: View {
                                 Circle().strokeBorder(.white.opacity(0.28), lineWidth: 1)
                             }
                     } else {
-                        let initial = String((sessionStore.session?.accountName ?? "L").prefix(1)).uppercased()
+                        let initial = String((sessionStore.session?.accountName ?? "V").prefix(1)).uppercased()
                         Text(initial)
                             .font(.caption.bold())
                             .foregroundStyle(.white)

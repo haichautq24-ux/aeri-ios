@@ -609,7 +609,7 @@ struct DownloadedTrack: Identifiable, Codable, Hashable, Sendable {
 }
 
 enum AppThemeStyle: String, CaseIterable, Identifiable, Codable {
-    case aeriGlass = "LouisMeow Glass"
+    case aeriGlass = "Vybe Glass"
     case appleMusic = "Apple Music"
     case oledDark = "OLED Đen Tuyền"
 

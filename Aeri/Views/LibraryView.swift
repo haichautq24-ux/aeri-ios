@@ -551,7 +551,7 @@ private struct ListeningHistoryView: View {
                 ContentUnavailableView(
                     "Chưa có lịch sử nghe",
                     systemImage: "clock.arrow.circlepath",
-                    description: Text("Hãy nghe vài bài hát để LouisMeow tự động học gu nhạc và tạo các Mix V-Pop, Ballad, Anime/OST riêng cho bạn.")
+                    description: Text("Hãy nghe vài bài hát để Vybe tự động học gu nhạc và tạo các Mix V-Pop, Ballad, Anime/OST riêng cho bạn.")
                 )
                 .listRowBackground(Color.clear)
             }
