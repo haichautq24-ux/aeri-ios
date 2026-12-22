@@ -45,7 +45,7 @@ jobs:
 
       - name: Install XcodeGen & generate Xcode project
         run: |
-          brew install xcodegen
+          HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
           xcodegen generate
 
       - name: Run unit tests on iOS 26 Simulator

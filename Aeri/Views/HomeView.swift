@@ -50,9 +50,10 @@ struct HomeView: View {
                     }
                 }
 
-                // 1. Personalized sections generated directly from user's listening history
+                // 1. Personalized sections & Top Trending Featured Playlists
                 if selectedParams == nil {
                     recentlyPlayedSection
+                    featuredTrendingSection
                     autoGenreMixesSection
                     ForEach(Array(recommendations.personalizedShelves.enumerated()), id: \.element.id) { idx, pShelf in
                         personalizedTrackSection(pShelf)
@@ -111,7 +112,10 @@ struct HomeView: View {
         }
         .task(id: settings.contentLocale) {
             recommendations.loadForAppLaunchIfNeeded()
-            await loadHome(params: selectedParams)
+            async let trendingTask: Void = recommendations.loadFeaturedTrendingIfNeeded()
+            async let homeTask: Void = loadHome(params: selectedParams)
+            await trendingTask
+            await homeTask
         }
         .onChange(of: sessionStore.syncRevision) { _, _ in
             recommendations.loadForAppLaunchIfNeeded(allowIfEmpty: true)
@@ -228,6 +232,84 @@ struct HomeView: View {
                         }
                     }
                     .padding(.horizontal)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var featuredTrendingSection: some View {
+        let featuredPlaylists = recommendations.featuredTrendingPlaylists
+        let trendingSongs = recommendations.featuredTrendingTracks
+
+        if !featuredPlaylists.isEmpty || !trendingSongs.isEmpty {
+            VStack(alignment: .leading, spacing: 14) {
+                if !featuredPlaylists.isEmpty {
+                    VStack(alignment: .leading, spacing: 12) {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Danh sách phát nổi bật")
+                                    .font(.title3.bold())
+                                    .foregroundStyle(.white)
+                                Text("Ưu tiên các bài hát đang thuộc top trending hiện nay")
+                                    .font(.caption)
+                                    .foregroundStyle(.white.opacity(0.65))
+                            }
+                            Spacer()
+                        }
+                        .padding(.horizontal)
+
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            LazyHStack(alignment: .top, spacing: 14) {
+                                ForEach(Array(featuredPlaylists.enumerated()), id: \.element.id) { idx, mix in
+                                    NavigationLink(value: BrowseTarget.autoPlaylist(id: mix.id)) {
+                                        AutoPlaylistCardTile(playlist: mix, width: 158)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .aeriArrive(index: idx, rise: 14)
+                                }
+
+                                ForEach(Array(recommendations.chartPlaylists.prefix(6).enumerated()), id: \.element.id) { idx, card in
+                                    NavigationLink(value: card.target) {
+                                        MediaCardTile(card: card, width: 158)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .aeriArrive(index: featuredPlaylists.count + idx, rise: 14)
+                                }
+                            }
+                            .padding(.horizontal)
+                        }
+                    }
+                }
+
+                if !trendingSongs.isEmpty {
+                    VStack(alignment: .leading, spacing: 12) {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Top bài hát thịnh hành hiện nay")
+                                    .font(.title3.bold())
+                                    .foregroundStyle(.white)
+                                Text("\(trendingSongs.count) bài hát đang dẫn đầu xu hướng")
+                                    .font(.caption)
+                                    .foregroundStyle(.white.opacity(0.62))
+                            }
+                            Spacer()
+                            Button {
+                                player.playQueue(trendingSongs, startAt: 0)
+                            } label: {
+                                Text("Phát tất cả")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 6)
+                                    .background(.white.opacity(0.14), in: Capsule())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        .padding(.horizontal)
+
+                        HorizontalTrackColumns(tracks: Array(trendingSongs.prefix(36)))
+                    }
                 }
             }
         }

@@ -11,17 +11,54 @@ final class RecommendationEngine {
     static let shared = RecommendationEngine()
 
     private(set) var autoPlaylists: [AutoPlaylist] = []
+    private(set) var featuredTrendingPlaylists: [AutoPlaylist] = []
+    private(set) var featuredTrendingTracks: [Track] = []
+    private(set) var chartPlaylists: [MediaCard] = []
     private(set) var personalizedShelves: [PersonalizedTrackShelf] = []
     private(set) var isGenerating: Bool = false
+    private(set) var isLoadingTrending: Bool = false
 
     /// Locked to `true` once recommendations have been generated for the current app launch.
     /// Closing and reopening the app resets this in-memory flag and builds fresh recommendations
     /// from the updated listening history.
     private var hasGeneratedForCurrentLaunch: Bool = false
+    private var loadedTrendingLocale: ContentLocale?
     private var buildTask: Task<Void, Never>?
 
     func playlist(id: String) -> AutoPlaylist? {
         autoPlaylists.first(where: { $0.id == id })
+            ?? featuredTrendingPlaylists.first(where: { $0.id == id })
+    }
+
+    func loadFeaturedTrendingIfNeeded(force: Bool = false) async {
+        let locale = SettingsStore.shared.contentLocale
+        if !force, loadedTrendingLocale == locale, !featuredTrendingPlaylists.isEmpty {
+            return
+        }
+        guard !isLoadingTrending else { return }
+        isLoadingTrending = true
+        defer { isLoadingTrending = false }
+
+        let hideExplicit = SettingsStore.shared.hideExplicit
+        let bundle = await InnerTubeClient.shared.fetchFeaturedTrendingBundle()
+        let filteredPlaylists = bundle.featuredPlaylists.map { mix in
+            let tracks = hideExplicit ? mix.tracks.filter { !$0.isExplicit } : mix.tracks
+            return AutoPlaylist(
+                id: mix.id,
+                title: mix.title,
+                subtitle: mix.subtitle,
+                genre: mix.genre,
+                seedLabel: mix.seedLabel,
+                tracks: tracks
+            )
+        }.filter { !$0.tracks.isEmpty }
+
+        featuredTrendingPlaylists = filteredPlaylists
+        chartPlaylists = bundle.chartPlaylists
+        featuredTrendingTracks = hideExplicit
+            ? bundle.trendingTracks.filter { !$0.isExplicit }
+            : bundle.trendingTracks
+        loadedTrendingLocale = locale
     }
 
     /// Generates recommendations once per app launch.
@@ -71,14 +108,14 @@ final class RecommendationEngine {
 
         let filterTrack: (Track) -> Bool = { !hideExplicit || !$0.isExplicit }
 
-        // 1. Fetch radio seeds in parallel for latest + top tracks
-        let radioSeeds = Self.deduplicateTracks(Array(recent.prefix(2)) + Array(topTracks.prefix(4))).prefix(5)
+        // 1. Fetch radio seeds in parallel for latest + top tracks (expanded limits for richer recommendations)
+        let radioSeeds = Self.deduplicateTracks(Array(recent.prefix(3)) + Array(topTracks.prefix(5))).prefix(6)
         var radioByVideoId: [String: [Track]] = [:]
 
         await withTaskGroup(of: (String, [Track]).self) { group in
             for seed in radioSeeds {
                 group.addTask {
-                    let tracks = (try? await InnerTubeClient.shared.fetchRadio(videoId: seed.id, limit: 25)) ?? []
+                    let tracks = (try? await InnerTubeClient.shared.fetchRadio(videoId: seed.id, limit: 35)) ?? []
                     return (seed.id, tracks)
                 }
             }
@@ -88,24 +125,25 @@ final class RecommendationEngine {
         }
         if Task.isCancelled { return }
 
-        // 2. Fetch distinct genre pools in parallel (each genre uses its own seed + genre search)
-        let targetGenres: [(genre: MusicGenre, seeds: [Track])] = topGenres.prefix(4).map { ($0.genre, $0.seeds) }
+        // 2. Fetch distinct genre pools in parallel (radio + 2 diverse genre searches per genre for 30-40 tracks each)
+        let targetGenres: [(genre: MusicGenre, seeds: [Track])] = topGenres.prefix(5).map { ($0.genre, $0.seeds) }
         var genrePool: [MusicGenre: [Track]] = [:]
 
         await withTaskGroup(of: (MusicGenre, [Track]).self) { group in
             for (idx, item) in targetGenres.enumerated() {
                 group.addTask {
                     var collected: [Track] = []
-                    // Pick a distinct seed track when multiple seeds exist so two genres don't share the same radio
                     let chosenSeed = item.seeds.indices.contains(idx % max(item.seeds.count, 1))
                         ? item.seeds[idx % item.seeds.count]
                         : item.seeds.first
                     if let seed = chosenSeed,
-                       let radio = try? await InnerTubeClient.shared.fetchRadio(videoId: seed.id, limit: 20) {
+                       let radio = try? await InnerTubeClient.shared.fetchRadio(videoId: seed.id, limit: 30) {
                         collected.append(contentsOf: radio)
                     }
-                    if let searched = try? await InnerTubeClient.shared.searchSongsOnly(query: item.genre.searchQuery) {
-                        collected.append(contentsOf: searched)
+                    for query in item.genre.infiniteQueries.prefix(2) {
+                        if let searched = try? await InnerTubeClient.shared.searchSongsOnly(query: query) {
+                            collected.append(contentsOf: searched)
+                        }
                     }
                     return (item.genre, collected)
                 }
@@ -169,17 +207,17 @@ final class RecommendationEngine {
             )
         }
 
-        let builtPlaylists = Self.allocateDistinctPlaylists(candidates: candidates, targetCount: 20, minCount: 6)
+        let builtPlaylists = Self.allocateDistinctPlaylists(candidates: candidates, targetCount: 35, minCount: 10)
 
-        // 4. Build personalized track shelves (also minimizing overlap across shelves)
+        // 4. Build expanded personalized track shelves (24-28 songs each while minimizing overlap)
         var usedInShelves = Set<String>()
         var shelves: [PersonalizedTrackShelf] = []
 
-        func takeUnique(_ source: [Track], excluding: Set<String> = [], limit: Int = 16) -> [Track] {
+        func takeUnique(_ source: [Track], excluding: Set<String> = [], limit: Int = 28) -> [Track] {
             let dedup = Self.deduplicateTracks(source).filter { !excluding.contains($0.id) }
             let strictlyFresh = dedup.filter { !usedInShelves.contains($0.id) }
             let picked: [Track]
-            if strictlyFresh.count >= 6 {
+            if strictlyFresh.count >= 10 {
                 picked = Array(strictlyFresh.prefix(limit))
             } else {
                 picked = Array(Self.deduplicateTracks(strictlyFresh + dedup).prefix(limit))
@@ -238,6 +276,20 @@ final class RecommendationEngine {
                         id: "more-genre-\(secondGenre.genre.rawValue)",
                         title: "Đổi gió với \(secondGenre.genre.rawValue)",
                         subtitle: "Đề xuất theo gu nhạc của bạn",
+                        tracks: pick
+                    )
+                )
+            }
+        }
+
+        if let thirdGenre = targetGenres.dropFirst(2).first, let pool = genrePool[thirdGenre.genre] {
+            let pick = takeUnique(pool)
+            if !pick.isEmpty {
+                shelves.append(
+                    PersonalizedTrackShelf(
+                        id: "more-genre-\(thirdGenre.genre.rawValue)",
+                        title: "Tuyển chọn \(thirdGenre.genre.rawValue)",
+                        subtitle: "Mở rộng danh sách đề xuất cho bạn",
                         tracks: pick
                     )
                 )
@@ -415,6 +467,74 @@ final class RecommendationEngine {
         }
 
         return result
+    }
+
+    /// Identifies the dominant genres from the most recently played tracks in a playlist/session
+    /// so infinite autoplay seamlessly continues with matching-genre songs after a playlist ends.
+    nonisolated static func dominantGenres(for tracks: [Track], limit: Int = 2) -> [MusicGenre] {
+        var counts: [MusicGenre: Double] = [:]
+        for (idx, track) in tracks.enumerated() {
+            // Weight more recent songs in the playlist slightly higher
+            let recencyBoost = 1.0 + Double(idx) * 0.2
+            for genre in ListeningHistoryStore.detectGenres(for: track) {
+                counts[genre, default: 0] += recencyBoost
+            }
+        }
+        let sorted = counts.sorted { $0.value > $1.value }.map(\.key)
+        return sorted.isEmpty ? [.vpop] : Array(sorted.prefix(limit))
+    }
+
+    /// Builds an infinite next-up batch blending Radio + dominant-genre continuation + artist/remix/cover affinity.
+    /// Never filters out remixes/covers, avoids queue duplicates, and gracefully recycles oldest tracks only if
+    /// all fresh candidates are exhausted so playback is genuinely infinite.
+    nonisolated static func buildInfiniteNextBatch(
+        seed: Track,
+        dominantGenres: [MusicGenre],
+        radioTracks: [Track],
+        relatedTracks: [Track],
+        genreTracks: [Track],
+        existingQueueIds: Set<String>,
+        recentTrackIds: Set<String>,
+        hideExplicit: Bool = false,
+        limit: Int = 25
+    ) -> [Track] {
+        let genreSet = Set(dominantGenres)
+
+        // Prioritize tracks in `genreTracks` and `relatedTracks` that match the playlist's dominant genres
+        let rankedGenre = deduplicateTracks(genreTracks).sorted { lhs, rhs in
+            let lMatch = ListeningHistoryStore.detectGenres(for: lhs).contains { genreSet.contains($0) }
+            let rMatch = ListeningHistoryStore.detectGenres(for: rhs).contains { genreSet.contains($0) }
+            if lMatch != rMatch { return lMatch }
+            return false
+        }
+
+        // Blend radio + genre continuation as primary stream, related (including remixes/covers) as secondary
+        var interleavedPrimary: [Track] = []
+        let maxLen = max(radioTracks.count, rankedGenre.count)
+        for i in 0..<maxLen {
+            if i < radioTracks.count { interleavedPrimary.append(radioTracks[i]) }
+            if i < rankedGenre.count { interleavedPrimary.append(rankedGenre[i]) }
+        }
+
+        let primaryBatch = buildSpotifyStyleQueue(
+            seed: seed,
+            radioTracks: interleavedPrimary,
+            relatedTracks: relatedTracks,
+            existingQueueIds: existingQueueIds,
+            recentTrackIds: recentTrackIds,
+            hideExplicit: hideExplicit,
+            limit: limit
+        )
+
+        if !primaryBatch.isEmpty {
+            return primaryBatch
+        }
+
+        // Guaranteed non-empty fallback when user has already heard hundreds of tracks in one long session
+        let fallbackPool = deduplicateTracks(interleavedPrimary + relatedTracks).filter {
+            $0.id != seed.id && (!hideExplicit || !$0.isExplicit)
+        }
+        return Array(fallbackPool.prefix(limit))
     }
 
     nonisolated private static func featuredArtistSummary(from tracks: [Track]) -> String {

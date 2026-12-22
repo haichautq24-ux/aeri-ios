@@ -350,4 +350,64 @@ final class CoreParserTests: XCTestCase {
         XCTAssertEqual(credits.album?.title, "Ai Là Người Thương Em (Single)")
         XCTAssertEqual(credits.yearOrMeta, "2019")
     }
+
+    func testPrioritizeSongPlaylistsOverVideoCharts() {
+        let videoCard = MediaCard(
+            id: "v1",
+            title: "20 video thịnh hành tại Việt Nam",
+            subtitle: "Bảng xếp hạng video",
+            thumbnailURL: nil,
+            isRound: false,
+            target: .playlist(id: "PLvideo")
+        )
+        let songCard = MediaCard(
+            id: "s1",
+            title: "Top 100 bài hát thịnh hành Việt Nam",
+            subtitle: "Bảng xếp hạng bài hát",
+            thumbnailURL: nil,
+            isRound: false,
+            target: .playlist(id: "PLsong")
+        )
+        let ordered = InnerTubeClient.prioritizeSongPlaylistsOverVideos([videoCard, songCard])
+        XCTAssertEqual(ordered.first?.id, "s1")
+        XCTAssertEqual(ordered.last?.id, "v1")
+    }
+
+    func testInfiniteGenreAwareNextBatchMatchesPreviousGenreAndNeverStalls() {
+        let ballad1 = Track(id: "b1", title: "Anh Sai Đường, Em Nhầm Hướng", artists: [ArtistLink(name: "Quân A.P", browseId: nil)])
+        let ballad2 = Track(id: "b2", title: "Lời Hứa Năm 18", artists: [ArtistLink(name: "Hà Nhi", browseId: nil)])
+        let genres = RecommendationEngine.dominantGenres(for: [ballad1, ballad2], limit: 2)
+        XCTAssertTrue(genres.contains(.ballad))
+
+        let rockTrack = Track(id: "rk1", title: "Rock Anthem", artists: [ArtistLink(name: "Rock Band", browseId: nil)])
+        let balladNext = Track(id: "b3", title: "Một Đời Buồn Lãng Mạn", artists: [ArtistLink(name: "Khắc Việt", browseId: nil)])
+        let remixCover = Track(id: "rmx1", title: "Anh Sai Đường (Remix Cover)", artists: [ArtistLink(name: "DJ Mix", browseId: nil)])
+
+        let batch = RecommendationEngine.buildInfiniteNextBatch(
+            seed: ballad2,
+            dominantGenres: genres,
+            radioTracks: [ballad1],
+            relatedTracks: [remixCover],
+            genreTracks: [rockTrack, balladNext],
+            existingQueueIds: ["b1", "b2"],
+            recentTrackIds: ["b1"],
+            limit: 10
+        )
+        XCTAssertFalse(batch.isEmpty)
+        XCTAssertEqual(batch.first?.id, "b3", "Genre-matched ballad should be prioritized first")
+        XCTAssertTrue(batch.contains { $0.id == "rmx1" }, "Remix/cover should remain included")
+
+        // Fallback test: even when every candidate was already in queue, infinite batch still returns non-empty continuation
+        let fallbackBatch = RecommendationEngine.buildInfiniteNextBatch(
+            seed: ballad2,
+            dominantGenres: genres,
+            radioTracks: [balladNext],
+            relatedTracks: [],
+            genreTracks: [],
+            existingQueueIds: ["b1", "b2", "b3"],
+            recentTrackIds: ["b1", "b2", "b3"],
+            limit: 5
+        )
+        XCTAssertFalse(fallbackBatch.isEmpty, "Infinite autoplay must never stall")
+    }
 }

@@ -15,7 +15,7 @@ struct InlineQueueView: View {
                     Image(systemName: settings.autoplay ? "checkmark.circle.fill" : "circle")
                         .font(.title3)
                         .foregroundStyle(settings.autoplay ? .white : .white.opacity(0.5))
-                    Text("Tự động phát các bài hát tương tự")
+                    Text("Phát tiếp vô hạn theo thể loại đang nghe")
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(.white.opacity(0.9))
                     Spacer()

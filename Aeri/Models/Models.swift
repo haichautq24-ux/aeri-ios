@@ -165,6 +165,72 @@ enum MusicGenre: String, CaseIterable, Identifiable, Codable, Hashable, Sendable
         }
     }
 
+    /// Rotated genre search queries used for expanded Mixes and infinite genre-matched autoplay.
+    var infiniteQueries: [String] {
+        switch self {
+        case .vpop:
+            return [
+                "BXH nhạc trẻ V-Pop thịnh hành nhất hiện nay",
+                "Top bài hát V-Pop hot trend mới nhất",
+                "Nhạc trẻ Việt Nam hay nhất remix cover"
+            ]
+        case .ballad:
+            return [
+                "Nhạc Ballad Việt Nam buồn hay nhất thịnh hành",
+                "Top bài hát Ballad tâm trạng gây nghiện",
+                "Ballad Việt Nam acoustic cover sâu lắng"
+            ]
+        case .rapHipHop:
+            return [
+                "Rap Việt Hip-Hop hot trend thịnh hành",
+                "Top bài Rap Việt hay nhất hiện nay",
+                "Hip-Hop Rap melodic trap hits"
+            ]
+        case .animeOST:
+            return [
+                "Anime OST J-Pop opening ending top hits",
+                "Persona Game soundtrack J-Rock anime songs",
+                "Japanese Pop Anime trending songs"
+            ]
+        case .kpop:
+            return [
+                "K-Pop top trending songs hits",
+                "K-Pop viral hits chart songs",
+                "K-Pop best tracks new releases"
+            ]
+        case .chillLofi:
+            return [
+                "Nhạc Chill Việt Nam nhẹ nhàng thư giãn",
+                "Lo-Fi Chill beats songs relaxing",
+                "Nhạc chill đêm khuya buồn nhẹ nhàng"
+            ]
+        case .indieAcoustic:
+            return [
+                "Nhạc Indie Việt Nam hay nhất thịnh hành",
+                "Acoustic Việt Nam nhẹ nhàng sâu lắng",
+                "Indie Pop Acoustic chill songs"
+            ]
+        case .popInternational:
+            return [
+                "Top Global Pop trending songs hits",
+                "Billboard Top Pop viral songs",
+                "International Pop hits remix cover"
+            ]
+        case .edmRemix:
+            return [
+                "Nhạc Remix hot trend TikTok Việt Nam",
+                "EDM Vinahouse Remix sôi động thịnh hành",
+                "Electronic Dance Remix top hits"
+            ]
+        case .rock:
+            return [
+                "Rock Alternative top hits songs",
+                "Pop Rock Indie Rock trending tracks",
+                "Classic & Modern Rock best songs"
+            ]
+        }
+    }
+
     var gradientColors: [Color] {
         switch self {
         case .vpop: return [Color(red: 0.96, green: 0.18, blue: 0.34), Color(red: 0.99, green: 0.48, blue: 0.24)]
@@ -353,6 +419,12 @@ struct MoodGroup: Identifiable, Sendable {
 struct ChartsResult: Sendable {
     let playlists: [MediaCard]
     let topTracks: [Track]
+}
+
+struct FeaturedTrendingBundle: Sendable {
+    let featuredPlaylists: [AutoPlaylist]
+    let chartPlaylists: [MediaCard]
+    let trendingTracks: [Track]
 }
 
 struct MoodCategoryDetail: Sendable {
@@ -591,6 +663,40 @@ enum ContentLocale: String, CaseIterable, Identifiable, Codable {
         case .japan: return "日本語 (日本)"
         case .korea: return "한국어 (대한민국)"
         }
+    }
+
+    /// Region-specific audio-song queries prioritizing actual Top Trending songs (not video-only charts).
+    var trendingSongQueries: [String] {
+        switch self {
+        case .vietnam:
+            return [
+                "BXH nhạc Việt thịnh hành nhất hiện nay",
+                "Top bài hát hot trend Việt Nam mới nhất",
+                "V-Pop hit thịnh hành top trending"
+            ]
+        case .unitedStates:
+            return [
+                "Top trending songs right now hits",
+                "Billboard Hot 100 top songs",
+                "Viral trending pop hip hop songs"
+            ]
+        case .japan:
+            return [
+                "J-Pop top trending songs Japan hits",
+                "Oricon Billboard Japan top songs",
+                "Japan viral trending hits"
+            ]
+        case .korea:
+            return [
+                "Melon K-Pop top trending songs Korea",
+                "Korea top 100 chart songs",
+                "K-Pop viral hits right now"
+            ]
+        }
+    }
+
+    var globalTrendingQuery: String {
+        "Global Top 50 trending songs viral hits"
     }
 }
 

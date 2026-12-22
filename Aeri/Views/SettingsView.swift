@@ -22,8 +22,8 @@ struct SettingsView: View {
                 if matches("phát nhạc tự động phát xen kẽ trộn ngẫu nhiên liền mạch crossfade autoplay shuffle") {
                     Section("Phát nhạc") {
                         settingToggle(
-                            title: "Tự động phát",
-                            subtitle: "Tiếp tục phát các bài hát tương tự khi hàng đợi kết thúc.",
+                            title: "Tự động phát vô hạn",
+                            subtitle: "Tự động thêm vô hạn các bài hát tương tự với thể loại nhạc đang nghe khi hết danh sách phát.",
                             isOn: $settings.autoplay
                         )
                         settingToggle(

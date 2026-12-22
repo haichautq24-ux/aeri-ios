@@ -546,7 +546,8 @@ actor InnerTubeClient {
         return Self.parseHome(json)
     }
 
-    /// Charts for the selected country (`FEmusic_charts`), mirroring `ytm-rs/src/ytm.rs:charts`.
+    /// Charts for the selected country (`FEmusic_charts`), mirroring `ytm-rs/src/ytm.rs:charts`,
+    /// prioritizing audio song charts ahead of music-video-only playlists.
     func fetchCharts() async throws -> ChartsResult {
         let body: [String: Any] = [
             "browseId": "FEmusic_charts",
@@ -573,12 +574,111 @@ actor InnerTubeClient {
                     if case .playlist = card.target {
                         playlists.append(card)
                     }
-                } else if let track = Self.parseListItemTrack(entry), topTracks.count < 50 {
+                } else if let track = Self.parseListItemTrack(entry), topTracks.count < 80 {
                     topTracks.append(track)
                 }
             }
         }
-        return ChartsResult(playlists: playlists, topTracks: topTracks)
+        return ChartsResult(
+            playlists: Self.prioritizeSongPlaylistsOverVideos(playlists),
+            topTracks: RecommendationEngine.deduplicateTracks(topTracks)
+        )
+    }
+
+    /// Reorders chart/featured playlists so audio song & top-hit playlists appear ahead of music-video-only charts.
+    static func prioritizeSongPlaylistsOverVideos(_ cards: [MediaCard]) -> [MediaCard] {
+        let indexed = Array(cards.enumerated())
+        return indexed.sorted { lhs, rhs in
+            let lScore = playlistSongPriorityScore(lhs.element)
+            let rScore = playlistSongPriorityScore(rhs.element)
+            if lScore != rScore { return lScore > rScore }
+            return lhs.offset < rhs.offset
+        }.map(\.element)
+    }
+
+    private static func playlistSongPriorityScore(_ card: MediaCard) -> Int {
+        let text = "\(card.title) \(card.subtitle)".lowercased()
+        let isVideoOnly = text.contains("video")
+        let isSongChart = text.contains("bài hát") || text.contains("song") || text.contains("hit") || text.contains("trending") || text.contains("thịnh hành") || text.contains("bxh")
+        if isSongChart && !isVideoOnly { return 2 }
+        if !isVideoOnly { return 1 }
+        return 0
+    }
+
+    /// Builds rich Top Trending song playlists & expanded trending track list prioritizing actual trending audio songs
+    /// (not just trending music videos).
+    func fetchFeaturedTrendingBundle() async -> FeaturedTrendingBundle {
+        let locale = contentLocale
+        async let chartsTask = try? fetchCharts()
+
+        let songQueries = locale.trendingSongQueries
+        let globalQuery = locale.globalTrendingQuery
+
+        var regionalTrendingSongs: [Track] = []
+        var globalTrendingSongs: [Track] = []
+
+        await withTaskGroup(of: (Bool, [Track]).self) { group in
+            for q in songQueries {
+                group.addTask {
+                    let tracks = (try? await self.searchSongsOnly(query: q)) ?? []
+                    return (false, tracks)
+                }
+            }
+            group.addTask {
+                let tracks = (try? await self.searchSongsOnly(query: globalQuery)) ?? []
+                return (true, tracks)
+            }
+            for await (isGlobal, tracks) in group {
+                if isGlobal {
+                    globalTrendingSongs.append(contentsOf: tracks)
+                } else {
+                    regionalTrendingSongs.append(contentsOf: tracks)
+                }
+            }
+        }
+
+        let charts = await chartsTask
+        let chartTracks = charts?.topTracks ?? []
+
+        // Prioritize real trending audio songs first, enriched with official Chart top tracks
+        let combinedTrending = RecommendationEngine.deduplicateTracks(regionalTrendingSongs + chartTracks + globalTrendingSongs)
+        let regionalMixTracks = Array(RecommendationEngine.deduplicateTracks(regionalTrendingSongs + chartTracks).prefix(45))
+        let globalMixTracks = Array(RecommendationEngine.deduplicateTracks(globalTrendingSongs + chartTracks).prefix(35))
+
+        var featured: [AutoPlaylist] = []
+        if !regionalMixTracks.isEmpty {
+            featured.append(
+                AutoPlaylist(
+                    id: "featured-top-trending-\(locale.rawValue)",
+                    title: "Top Trending Hiện Nay",
+                    subtitle: "BXH bài hát thịnh hành nhất hiện tại • \(regionalMixTracks.count) bài hát",
+                    genre: locale == .vietnam ? .vpop : .popInternational,
+                    seedLabel: "Ưu tiên các bài hát đang thuộc top trending hiện nay",
+                    tracks: regionalMixTracks
+                )
+            )
+        }
+        if !globalMixTracks.isEmpty {
+            let regionalIds = Set(regionalMixTracks.prefix(15).map(\.id))
+            let distinctGlobal = globalMixTracks.filter { !regionalIds.contains($0.id) }
+            let finalGlobal = distinctGlobal.count >= 12 ? distinctGlobal : globalMixTracks
+            featured.append(
+                AutoPlaylist(
+                    id: "featured-global-trending",
+                    title: "Thịnh Hành Toàn Cầu",
+                    subtitle: "Top bài hát viral & bảng xếp hạng quốc tế • \(finalGlobal.count) bài hát",
+                    genre: .popInternational,
+                    seedLabel: "Các ca khúc đang dẫn đầu xu hướng toàn cầu",
+                    tracks: finalGlobal
+                )
+            )
+        }
+
+        return FeaturedTrendingBundle(
+            featuredPlaylists: featured,
+            chartPlaylists: charts?.playlists ?? [],
+            trendingTracks: Array(combinedTrending.prefix(60))
+        )
     }
 
     /// Moods & genres with their YouTube stripe colors (`FEmusic_moods_and_genres`).
@@ -889,7 +989,7 @@ actor InnerTubeClient {
 
     // MARK: - Radio / Autoplay & Like
 
-    func fetchRadio(videoId: String, limit: Int = 20) async throws -> [Track] {
+    func fetchRadio(videoId: String, limit: Int = 35) async throws -> [Track] {
         let body: [String: Any] = [
             "playlistId": "RDAMVM\(videoId)",
             "params": "wAEB8gECeAE%3D",
@@ -977,10 +1077,43 @@ actor InnerTubeClient {
 
     /// Fetches Spotify-style Up Next candidates combining YouTube Music radio + artist/version search.
     /// Explicitly preserves remixes, covers, live, and acoustic editions.
-    func fetchSpotifyStyleUpNext(seed: Track, limit: Int = 25) async -> (radio: [Track], related: [Track]) {
+    func fetchSpotifyStyleUpNext(seed: Track, limit: Int = 35) async -> (radio: [Track], related: [Track]) {
         async let radioTask = (try? await fetchRadio(videoId: seed.id, limit: limit)) ?? []
         async let relatedTask = fetchRelatedUpNextTracks(for: seed)
         return (await radioTask, await relatedTask)
+    }
+
+    /// Fetches a fresh batch for infinite playback when a playlist or queue nears its end:
+    /// combines Radio + artist/remix/cover search + genre-matched tracks matching the genres listened to before.
+    func fetchInfiniteContinuation(
+        seed: Track,
+        dominantGenres: [MusicGenre],
+        iteration: Int,
+        limit: Int = 35
+    ) async -> (radio: [Track], related: [Track], genreTracks: [Track]) {
+        async let radioTask = (try? await fetchRadio(videoId: seed.id, limit: limit)) ?? []
+        async let relatedTask = fetchRelatedUpNextTracks(for: seed)
+        async let genreTask = fetchGenreContinuationTracks(genres: dominantGenres, iteration: iteration)
+        return (await radioTask, await relatedTask, await genreTask)
+    }
+
+    private func fetchGenreContinuationTracks(genres: [MusicGenre], iteration: Int) async -> [Track] {
+        let activeGenres = genres.isEmpty ? [.vpop] : genres
+        let primaryGenre = activeGenres[iteration % activeGenres.count]
+        let queries = primaryGenre.infiniteQueries
+        let query = queries.isEmpty ? primaryGenre.searchQuery : queries[(iteration / max(activeGenres.count, 1)) % queries.count]
+        var collected = (try? await searchSongsOnly(query: query)) ?? []
+
+        // Also pull a second genre query when user listens across 2 genres in the playlist
+        if activeGenres.count > 1 {
+            let secondGenre = activeGenres[(iteration + 1) % activeGenres.count]
+            let secondQueries = secondGenre.infiniteQueries
+            let secondQuery = secondQueries.isEmpty ? secondGenre.searchQuery : secondQueries[iteration % secondQueries.count]
+            if let more = try? await searchSongsOnly(query: secondQuery) {
+                collected.append(contentsOf: more.prefix(14))
+            }
+        }
+        return collected
     }
 
     private func fetchRelatedUpNextTracks(for seed: Track) async -> [Track] {

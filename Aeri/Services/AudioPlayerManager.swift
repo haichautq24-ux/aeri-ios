@@ -55,7 +55,10 @@ final class AudioPlayerManager {
     private var lastCheckpointDate: Date = .distantPast
     private var pendingResumeOffset: Double = 0
     private var activeSourcePlaylist: SavedPlaylistRecord?
+    private var playlistOriginalCount: Int?
     private var upNextTask: Task<Void, Never>?
+    private var infiniteExpansionCount: Int = 0
+    private var isExpandingInfiniteQueue: Bool = false
 
     private struct SavedPlaybackState: Codable {
         let queue: [Track]
@@ -84,6 +87,9 @@ final class AudioPlayerManager {
         }
         pendingResumeOffset = 0
         activeSourcePlaylist = sourcePlaylist
+        playlistOriginalCount = sourcePlaylist != nil ? tracks?.count : nil
+        infiniteExpansionCount = 0
+        isExpandingInfiniteQueue = false
         upNextTask?.cancel()
         let settings = SettingsStore.shared
         if let tracks, !tracks.isEmpty {
@@ -95,26 +101,32 @@ final class AudioPlayerManager {
                 queue.insert(track, at: 0)
                 currentIndex = 0
             }
+            if sourcePlaylist != nil {
+                playlistOriginalCount = queue.count
+            }
         } else {
             queue = [track]
             currentIndex = 0
             if settings.autoplay {
-                upNextTask = Task { await loadRadioAfter(track: track) }
+                upNextTask = Task { await expandInfiniteQueue(seed: track) }
             }
         }
         startCurrentTrack()
     }
 
-    /// Plays a track selected from Search and builds a Spotify-style Up Next queue
+    /// Plays a track selected from Search and builds an infinite Spotify-style Up Next queue
     /// right behind it (explicitly keeping remixes and covers).
     func playFromSearch(track: Track) {
         pendingResumeOffset = 0
         activeSourcePlaylist = nil
+        playlistOriginalCount = nil
+        infiniteExpansionCount = 0
+        isExpandingInfiniteQueue = false
         upNextTask?.cancel()
         queue = [track]
         currentIndex = 0
         startCurrentTrack()
-        upNextTask = Task { await loadRadioAfter(track: track) }
+        upNextTask = Task { await expandInfiniteQueue(seed: track) }
     }
 
     func playQueue(_ tracks: [Track], startAt index: Int = 0, shuffle: Bool = false, sourcePlaylist: SavedPlaylistRecord? = nil) {
@@ -123,6 +135,9 @@ final class AudioPlayerManager {
         guard !source.isEmpty else { return }
         pendingResumeOffset = 0
         activeSourcePlaylist = sourcePlaylist
+        playlistOriginalCount = sourcePlaylist != nil ? source.count : nil
+        infiniteExpansionCount = 0
+        isExpandingInfiniteQueue = false
         upNextTask?.cancel()
 
         if shuffle {
@@ -225,7 +240,12 @@ final class AudioPlayerManager {
             startCurrentTrack()
         } else if SettingsStore.shared.autoplay, let current = currentTrack {
             Task {
-                await loadRadioAfter(track: current)
+                if let activeTask = upNextTask {
+                    await activeTask.value
+                }
+                if currentIndex + 1 >= queue.count {
+                    await expandInfiniteQueue(seed: current)
+                }
                 if currentIndex + 1 < queue.count {
                     currentIndex += 1
                     startCurrentTrack()
@@ -370,8 +390,14 @@ final class AudioPlayerManager {
         loadArtwork(for: track)
         loadLyrics(for: track)
         if startOffset < 0.2 {
+            // Once playback moves beyond the original playlist tracks into infinite continuation, clear playlist tag
+            if let boundary = playlistOriginalCount, currentIndex >= boundary {
+                activeSourcePlaylist = nil
+                playlistOriginalCount = nil
+            }
             ListeningHistoryStore.shared.recordPlay(track: track, sourcePlaylist: activeSourcePlaylist)
         }
+        ensureInfiniteQueueIfNeeded()
 
         let settings = SettingsStore.shared
         let effectiveQuality = settings.effectiveAudioQuality
@@ -471,27 +497,75 @@ final class AudioPlayerManager {
         }
     }
 
-    /// Builds a Spotify-style Up Next queue after `track`, preserving remixes and covers.
-    private func loadRadioAfter(track: Track) async {
-        let seedId = track.id
-        let fetched = await InnerTubeClient.shared.fetchSpotifyStyleUpNext(seed: track, limit: 25)
-        guard !Task.isCancelled, currentTrack?.id == seedId else { return }
+    /// Proactively prefetches the next infinite genre-matched batch whenever 2 or fewer songs remain
+    /// so reaching the end of any playlist or queue transitions seamlessly without stopping.
+    private func ensureInfiniteQueueIfNeeded() {
+        guard SettingsStore.shared.autoplay,
+              repeatMode == .off,
+              !isExpandingInfiniteQueue,
+              !queue.isEmpty else { return }
+
+        let remaining = queue.count - 1 - currentIndex
+        guard remaining <= 2 else { return }
+
+        let seed = queue.last ?? currentTrack
+        guard let seed else { return }
+        upNextTask = Task { [weak self] in
+            await self?.expandInfiniteQueue(seed: seed)
+        }
+    }
+
+    /// Expands the queue infinitely with songs matching both the current track (keeping remixes/covers)
+    /// and the dominant genres of the playlist / recent tracks played right before.
+    private func expandInfiniteQueue(seed: Track) async {
+        guard !isExpandingInfiniteQueue else { return }
+        isExpandingInfiniteQueue = true
+        defer { isExpandingInfiniteQueue = false }
+
+        let windowStart = max(0, currentIndex - 5)
+        let windowEnd = min(queue.count - 1, max(currentIndex, windowStart))
+        let contextTracks: [Track] = queue.indices.contains(windowStart) && windowStart <= windowEnd
+            ? Array(queue[windowStart...windowEnd])
+            : [seed]
+        let dominantGenres = RecommendationEngine.dominantGenres(for: contextTracks, limit: 2)
+        let iteration = infiniteExpansionCount
+
+        let fetched = await InnerTubeClient.shared.fetchInfiniteContinuation(
+            seed: seed,
+            dominantGenres: dominantGenres,
+            iteration: iteration,
+            limit: 35
+        )
+        guard !Task.isCancelled else { return }
 
         let hideExplicit = SettingsStore.shared.hideExplicit
         let existingIds = Set(queue.map(\.id))
-        let recentIds = Set(ListeningHistoryStore.shared.recentTracks(limit: 12).map(\.id))
+        let recentIds = Set(ListeningHistoryStore.shared.recentTracks(limit: 16).map(\.id))
 
-        let fresh = RecommendationEngine.buildSpotifyStyleQueue(
-            seed: track,
+        let fresh = RecommendationEngine.buildInfiniteNextBatch(
+            seed: seed,
+            dominantGenres: dominantGenres,
             radioTracks: fetched.radio,
             relatedTracks: fetched.related,
+            genreTracks: fetched.genreTracks,
             existingQueueIds: existingIds,
             recentTrackIds: recentIds,
             hideExplicit: hideExplicit,
-            limit: 20
+            limit: 25
         )
         if !fresh.isEmpty {
             queue.append(contentsOf: fresh)
+            infiniteExpansionCount += 1
+
+            // Bound memory during multi-hour infinite sessions by trimming very old played items
+            if queue.count > 240 && currentIndex > 80 {
+                let trim = 60
+                queue.removeFirst(trim)
+                currentIndex -= trim
+                if let boundary = playlistOriginalCount {
+                    playlistOriginalCount = max(0, boundary - trim)
+                }
+            }
         }
     }
 

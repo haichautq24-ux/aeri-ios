@@ -5,6 +5,7 @@ import SwiftUI
 struct NewExploreView: View {
     @Environment(AudioPlayerManager.self) private var player
     @Environment(SettingsStore.self) private var settings
+    @Environment(RecommendationEngine.self) private var recommendations
 
     @State private var charts: ChartsResult?
     @State private var newAlbums: [MediaCard] = []
@@ -38,16 +39,30 @@ struct NewExploreView: View {
                     }
                     .padding(.top, 40)
                 } else {
-                    // Biểu đồ (Charts playlists)
-                    if let chartPlaylists = charts?.playlists, !chartPlaylists.isEmpty {
+                    // Danh sách phát nổi bật — ưu tiên Top Trending bài hát hiện nay (không chỉ riêng video)
+                    let featuredMixes = recommendations.featuredTrendingPlaylists
+                    let chartPlaylists = charts?.playlists ?? recommendations.chartPlaylists
+                    if !featuredMixes.isEmpty || !chartPlaylists.isEmpty {
                         VStack(alignment: .leading, spacing: 12) {
-                            Text("Biểu đồ")
-                                .font(.title3.bold())
-                                .foregroundStyle(.white)
-                                .padding(.horizontal)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Danh sách phát nổi bật")
+                                    .font(.title3.bold())
+                                    .foregroundStyle(.white)
+                                Text("Ưu tiên top bài hát thịnh hành hiện nay & bảng xếp hạng")
+                                    .font(.caption)
+                                    .foregroundStyle(.white.opacity(0.65))
+                            }
+                            .padding(.horizontal)
 
                             ScrollView(.horizontal, showsIndicators: false) {
                                 LazyHStack(alignment: .top, spacing: 14) {
+                                    ForEach(featuredMixes) { mix in
+                                        NavigationLink(value: BrowseTarget.autoPlaylist(id: mix.id)) {
+                                            AutoPlaylistCardTile(playlist: mix, width: 156)
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+
                                     ForEach(chartPlaylists) { card in
                                         NavigationLink(value: card.target) {
                                             MediaCardTile(card: card, width: 152)
@@ -57,6 +72,40 @@ struct NewExploreView: View {
                                 }
                                 .padding(.horizontal)
                             }
+                        }
+                    }
+
+                    // Top Trending Audio Songs (expanded pool — prioritized ahead of video-only charts)
+                    let combinedTrendingTracks = RecommendationEngine.deduplicateTracks(
+                        recommendations.featuredTrendingTracks + (charts?.topTracks ?? [])
+                    )
+                    if !combinedTrendingTracks.isEmpty {
+                        VStack(alignment: .leading, spacing: 12) {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("Top bài hát trending hiện nay")
+                                        .font(.title3.bold())
+                                        .foregroundStyle(.white)
+                                    Text("\(combinedTrendingTracks.count) bài hát thịnh hành nổi bật")
+                                        .font(.caption)
+                                        .foregroundStyle(.white.opacity(0.65))
+                                }
+                                Spacer()
+                                Button {
+                                    player.playQueue(combinedTrendingTracks, startAt: 0)
+                                } label: {
+                                    Text("Phát tất cả")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(.white)
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 6)
+                                        .background(.white.opacity(0.14), in: Capsule())
+                                }
+                                .buttonStyle(.plain)
+                            }
+                            .padding(.horizontal)
+
+                            HorizontalTrackColumns(tracks: Array(combinedTrendingTracks.prefix(48)))
                         }
                     }
 
@@ -102,32 +151,6 @@ struct NewExploreView: View {
                             }
                         }
                     }
-
-                    // Top chart tracks if available
-                    if let topTracks = charts?.topTracks, !topTracks.isEmpty {
-                        VStack(alignment: .leading, spacing: 12) {
-                            HStack {
-                                Text("Bài hát hàng đầu")
-                                    .font(.title3.bold())
-                                    .foregroundStyle(.white)
-                                Spacer()
-                                Button {
-                                    player.playQueue(topTracks, startAt: 0)
-                                } label: {
-                                    Text("Phát tất cả")
-                                        .font(.caption.weight(.semibold))
-                                        .foregroundStyle(.white)
-                                        .padding(.horizontal, 12)
-                                        .padding(.vertical, 6)
-                                        .background(.white.opacity(0.14), in: Capsule())
-                                }
-                                .buttonStyle(.plain)
-                            }
-                            .padding(.horizontal)
-
-                            HorizontalTrackColumns(tracks: topTracks)
-                        }
-                    }
                 }
             }
             .padding(.vertical, 12)
@@ -147,18 +170,20 @@ struct NewExploreView: View {
         }
     }
 
-    private func loadAll() async {
+    private func loadAll(forceTrending: Bool = false) async {
         isLoading = true
         errorMessage = nil
+        async let trendingTask: Void = recommendations.loadFeaturedTrendingIfNeeded(force: forceTrending)
         async let c = try? InnerTubeClient.shared.fetchCharts()
         async let m = try? InnerTubeClient.shared.fetchMoodGroups()
         async let a = try? InnerTubeClient.shared.fetchNewAlbums()
 
+        await trendingTask
         charts = await c
         moodGroups = await m ?? []
         newAlbums = await a ?? []
 
-        if charts == nil && moodGroups.isEmpty && newAlbums.isEmpty {
+        if charts == nil && moodGroups.isEmpty && newAlbums.isEmpty && recommendations.featuredTrendingPlaylists.isEmpty {
             errorMessage = "Không thể kết nối YouTube Music."
         }
         isLoading = false
