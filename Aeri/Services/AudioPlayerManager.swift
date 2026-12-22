@@ -178,7 +178,7 @@ final class AudioPlayerManager {
         startCurrentTrack()
     }
 
-    struct RemovedQueueItem: Sendable, Equatable {
+    struct RemovedQueueItem: Sendable {
         let track: Track
         let originalIndex: Int
     }
@@ -191,88 +191,72 @@ final class AudioPlayerManager {
         }
     }
 
-    /// Moves the queued track at `index` to play immediately after the current song.
-    func prioritizeNextInQueue(fromIndex index: Int) {
-        guard let result = Self.queuePrioritizingNext(queue, currentIndex: currentIndex, fromIndex: index) else { return }
-        queue = result.queue
-        currentIndex = result.currentIndex
-        persistPlaybackState()
-    }
-
-    /// Removes the queued track at `index` and returns a snapshot so the user can Undo it cleanly.
+    /// Removes a non-playing track at `index` and returns a snapshot so the Undo toast can restore it verbatim.
     @discardableResult
     func removeTrackFromQueue(at index: Int) -> RemovedQueueItem? {
-        guard let result = Self.queueRemoving(queue, currentIndex: currentIndex, at: index) else { return nil }
+        guard let result = Self.removedQueueState(queue: queue, currentIndex: currentIndex, removeAt: index) else {
+            return nil
+        }
         queue = result.queue
         currentIndex = result.currentIndex
-        if let boundary = playlistOriginalCount, index < boundary {
-            playlistOriginalCount = max(0, boundary - 1)
-        }
-        if result.needsRestartCurrent {
-            startCurrentTrack()
-        } else {
-            ensureInfiniteQueueIfNeeded()
-            persistPlaybackState()
-        }
         return result.removed
     }
 
-    /// Restores a previously removed track back to its exact original position in the queue.
-    func undoRemoveFromQueue(_ item: RemovedQueueItem) {
-        let result = Self.queueRestoring(queue, currentIndex: currentIndex, item: item)
-        queue = result.queue
-        currentIndex = result.currentIndex
-        if let boundary = playlistOriginalCount, item.originalIndex <= boundary {
-            playlistOriginalCount = boundary + 1
-        }
-        persistPlaybackState()
+    /// Restores a previously deleted track back to its exact original index in the queue.
+    func restoreRemovedQueueItem(_ item: RemovedQueueItem) {
+        let restored = Self.restoredQueueState(queue: queue, currentIndex: currentIndex, item: item)
+        queue = restored.queue
+        currentIndex = restored.currentIndex
     }
 
-    nonisolated static func queuePrioritizingNext(
-        _ queue: [Track],
-        currentIndex: Int,
-        fromIndex: Int
-    ) -> (queue: [Track], currentIndex: Int)? {
-        guard queue.indices.contains(fromIndex),
-              queue.indices.contains(currentIndex),
-              fromIndex != currentIndex else { return nil }
-        var copy = queue
-        let track = copy.remove(at: fromIndex)
-        let adjustedCurrent = fromIndex < currentIndex ? currentIndex - 1 : currentIndex
-        let insertIdx = min(adjustedCurrent + 1, copy.count)
-        copy.insert(track, at: insertIdx)
-        return (copy, adjustedCurrent)
+    /// Moves an existing queue track to play immediately after the currently playing track.
+    func prioritizeNextInQueue(from index: Int) {
+        let moved = Self.prioritizedNextState(queue: queue, currentIndex: currentIndex, from: index)
+        queue = moved.queue
+        currentIndex = moved.currentIndex
     }
 
-    nonisolated static func queueRemoving(
-        _ queue: [Track],
+    nonisolated static func removedQueueState(
+        queue: [Track],
         currentIndex: Int,
-        at index: Int
-    ) -> (queue: [Track], currentIndex: Int, removed: RemovedQueueItem, needsRestartCurrent: Bool)? {
-        guard queue.indices.contains(index), queue.count > 1 else { return nil }
+        removeAt index: Int
+    ) -> (queue: [Track], currentIndex: Int, removed: RemovedQueueItem)? {
+        guard index >= 0, index < queue.count, index != currentIndex else { return nil }
         var copy = queue
         let track = copy.remove(at: index)
-        let removed = RemovedQueueItem(track: track, originalIndex: index)
-
-        if index < currentIndex {
-            return (copy, currentIndex - 1, removed, false)
-        } else if index > currentIndex {
-            return (copy, currentIndex, removed, false)
-        } else {
-            let nextCurrent = min(index, copy.count - 1)
-            return (copy, nextCurrent, removed, true)
-        }
+        let newCurrent = index < currentIndex ? currentIndex - 1 : currentIndex
+        return (copy, newCurrent, RemovedQueueItem(track: track, originalIndex: index))
     }
 
-    nonisolated static func queueRestoring(
-        _ queue: [Track],
+    nonisolated static func restoredQueueState(
+        queue: [Track],
         currentIndex: Int,
         item: RemovedQueueItem
     ) -> (queue: [Track], currentIndex: Int) {
         var copy = queue
         let insertIdx = max(0, min(item.originalIndex, copy.count))
         copy.insert(item.track, at: insertIdx)
-        let adjustedCurrent = (insertIdx <= currentIndex && currentIndex >= 0) ? currentIndex + 1 : currentIndex
+        let newCurrent = (currentIndex >= 0 && insertIdx <= currentIndex) ? currentIndex + 1 : currentIndex
+        return (copy, newCurrent)
+    }
+
+    nonisolated static func prioritizedNextState(
+        queue: [Track],
+        currentIndex: Int,
+        from index: Int
+    ) -> (queue: [Track], currentIndex: Int) {
+        guard currentIndex >= 0,
+              index >= 0,
+              index < queue.count,
+              index != currentIndex,
+              index != currentIndex + 1 else {
+            return (queue, currentIndex)
+        }
+        var copy = queue
+        let track = copy.remove(at: index)
+        let adjustedCurrent = index < currentIndex ? currentIndex - 1 : currentIndex
+        let insertIdx = min(adjustedCurrent + 1, copy.count)
+        copy.insert(track, at: insertIdx)
         return (copy, adjustedCurrent)
     }
 

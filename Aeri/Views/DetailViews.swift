@@ -197,6 +197,9 @@ struct ArtistDetailView: View {
     @State private var artist: ArtistDetail?
     @State private var isLoading = true
     @State private var errorMessage: String?
+    @State private var showAllTopSongs = false
+
+    private let previewSongLimit = 6
 
     var body: some View {
         ScrollView {
@@ -272,9 +275,14 @@ struct ArtistDetailView: View {
                     .clipped()
 
                     if !artist.topSongs.isEmpty {
+                        let visibleTopSongs = showAllTopSongs
+                            ? artist.topSongs
+                            : Array(artist.topSongs.prefix(previewSongLimit))
+                        let hasMoreSongs = artist.topSongs.count > previewSongLimit
+
                         VStack(alignment: .leading, spacing: 8) {
                             HStack {
-                                Text("Bài hát nổi bật (\(artist.topSongs.count))")
+                                Text("Bài hát nổi bật")
                                     .font(.title3.bold())
                                     .foregroundStyle(.white)
                                 Spacer()
@@ -293,16 +301,38 @@ struct ArtistDetailView: View {
                             .padding(.horizontal)
 
                             LazyVStack(spacing: 0) {
-                                ForEach(Array(artist.topSongs.enumerated()), id: \.element.id) { idx, track in
+                                ForEach(Array(visibleTopSongs.enumerated()), id: \.element.id) { idx, track in
                                     TrackRowView(track: track, trackNumber: idx + 1) {
                                         player.playQueue(artist.topSongs, startAt: idx)
                                     }
-                                    if idx < artist.topSongs.count - 1 {
+                                    if idx < visibleTopSongs.count - 1 {
                                         Divider().background(.white.opacity(0.1)).padding(.leading, 36)
                                     }
                                 }
                             }
                             .padding(.horizontal)
+
+                            if hasMoreSongs {
+                                Button {
+                                    withAnimation(.spring(response: 0.38, dampingFraction: 0.86)) {
+                                        showAllTopSongs.toggle()
+                                    }
+                                } label: {
+                                    HStack(spacing: 6) {
+                                        Text(showAllTopSongs ? "Thu gọn" : "Xem thêm (\(artist.topSongs.count) bài hát)")
+                                            .font(.subheadline.weight(.semibold))
+                                        Image(systemName: showAllTopSongs ? "chevron.up" : "chevron.down")
+                                            .font(.caption.weight(.bold))
+                                    }
+                                    .foregroundStyle(.white)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 11)
+                                    .aeriLiquidGlass(in: RoundedRectangle(cornerRadius: 12, style: .continuous), interactive: true)
+                                }
+                                .buttonStyle(.plain)
+                                .padding(.horizontal)
+                                .padding(.top, 4)
+                            }
                         }
                     }
 

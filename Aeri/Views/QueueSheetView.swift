@@ -1,17 +1,17 @@
 import SwiftUI
 import UIKit
 
-/// Inline "Hàng đợi" queue inside NowPlayingView:
-/// - Gentle left swipe on any song reveals 3 actions: Heart (Tim), Prioritize Play Next (Phát tiếp), Delete (Xóa).
-/// - Hard left swipe highlights a bold vivid-red full-width "Thả để xóa" danger bar with haptic warning before deleting.
-/// - Deleting displays a bottom-center Liquid Glass toast: "Đã xóa bài hát khỏi hàng chờ" with a working "Hoàn tác" button.
+/// Inline "Hàng đợi" queue with 2-stage horizontal swipe actions:
+/// - Gentle left swipe reveals 3 action buttons: Tim bài hát, Ưu tiên phát tiếp, Xóa khỏi danh sách chờ.
+/// - Deep/strong left swipe triggers a prominent red destructive preview + warning haptic and deletes on release,
+///   displaying a bottom-center Undo toast ("Đã xóa bài hát khỏi hàng chờ" + "Hoàn tác").
 struct InlineQueueView: View {
     @Environment(AudioPlayerManager.self) private var player
     @Environment(SettingsStore.self) private var settings
 
-    @State private var openedRowKey: String?
-    @State private var lastRemovedItem: AudioPlayerManager.RemovedQueueItem?
-    @State private var infoToastMessage: String?
+    @State private var openRowKey: String?
+    @State private var lastRemoved: AudioPlayerManager.RemovedQueueItem?
+    @State private var showUndoToast = false
     @State private var toastDismissTask: Task<Void, Never>?
 
     var body: some View {
@@ -39,258 +39,245 @@ struct InlineQueueView: View {
                             let rowKey = "\(index)-\(track.id)"
                             let isCurrent = (index == player.currentIndex)
                             let isLiked = player.likedTrackIds.contains(track.id)
-                            let canDelete = player.queue.count > 1
 
                             SwipeableQueueRow(
-                                rowKey: rowKey,
                                 track: track,
                                 isCurrent: isCurrent,
                                 isPlaying: player.isPlaying,
                                 isLiked: isLiked,
-                                canPrioritizeNext: !isCurrent && index != player.currentIndex + 1,
-                                canDelete: canDelete,
                                 accentColor: settings.accentColor,
-                                openedRowKey: $openedRowKey,
+                                isOpen: openRowKey == rowKey,
+                                onOpenChanged: { opened in
+                                    openRowKey = opened ? rowKey : (openRowKey == rowKey ? nil : openRowKey)
+                                },
                                 onTap: {
-                                    openedRowKey = nil
-                                    player.jumpToQueueIndex(index)
+                                    if openRowKey != nil {
+                                        withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+                                            openRowKey = nil
+                                        }
+                                    } else {
+                                        player.jumpToQueueIndex(index)
+                                    }
                                 },
                                 onToggleLike: {
+                                    openRowKey = nil
                                     Task { await player.toggleLike(track) }
-                                    showInfoToast(isLiked ? "Đã bỏ tim bài hát" : "Đã thả tim bài hát")
                                 },
                                 onPrioritizeNext: {
+                                    openRowKey = nil
                                     withAnimation(.spring(response: 0.34, dampingFraction: 0.84)) {
-                                        player.prioritizeNextInQueue(fromIndex: index)
+                                        player.prioritizeNextInQueue(from: index)
                                     }
-                                    showInfoToast("Đã ưu tiên phát tiếp theo")
                                 },
                                 onDelete: {
-                                    deleteRow(at: index)
+                                    openRowKey = nil
+                                    deleteTrackWithUndo(at: index)
                                 }
                             )
                         }
                     }
-                    .padding(.bottom, (lastRemovedItem != nil || infoToastMessage != nil) ? 72 : 20)
+                    .padding(.bottom, showUndoToast ? 78 : 24)
                 }
             }
 
-            // Bottom-center Undo toast (delete) or subtle action feedback pill
-            if let removed = lastRemovedItem {
-                undoDeleteToast(for: removed)
-                    .padding(.bottom, 8)
+            if showUndoToast, let removed = lastRemoved {
+                undoToastBanner(for: removed)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
-                    .zIndex(10)
-            } else if let info = infoToastMessage {
-                Text(info)
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 9)
-                    .aeriLiquidGlass(in: Capsule())
-                    .shadow(color: .black.opacity(0.32), radius: 12, y: 5)
                     .padding(.bottom, 8)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
-                    .zIndex(10)
             }
         }
-        .animation(.spring(response: 0.32, dampingFraction: 0.86), value: lastRemovedItem)
-        .animation(.easeOut(duration: 0.22), value: infoToastMessage)
+        .animation(.spring(response: 0.36, dampingFraction: 0.84), value: showUndoToast)
     }
 
-    private func undoDeleteToast(for removed: AudioPlayerManager.RemovedQueueItem) -> some View {
-        HStack(spacing: 10) {
+    private func deleteTrackWithUndo(at index: Int) {
+        withAnimation(.spring(response: 0.32, dampingFraction: 0.85)) {
+            guard let removed = player.removeTrackFromQueue(at: index) else { return }
+            lastRemoved = removed
+            showUndoToast = true
+        }
+        toastDismissTask?.cancel()
+        toastDismissTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(5.0))
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeOut(duration: 0.25)) {
+                showUndoToast = false
+            }
+        }
+    }
+
+    private func undoLastDelete() {
+        guard let item = lastRemoved else { return }
+        toastDismissTask?.cancel()
+        let haptic = UINotificationFeedbackGenerator()
+        haptic.notificationOccurred(.success)
+        withAnimation(.spring(response: 0.34, dampingFraction: 0.84)) {
+            player.restoreRemovedQueueItem(item)
+            showUndoToast = false
+            lastRemoved = nil
+        }
+    }
+
+    private func undoToastBanner(for item: AudioPlayerManager.RemovedQueueItem) -> some View {
+        HStack(spacing: 12) {
             Image(systemName: "trash.circle.fill")
                 .font(.body)
-                .foregroundStyle(Color(red: 1.0, green: 0.34, blue: 0.34))
+                .foregroundStyle(.red.opacity(0.95))
 
             Text("Đã xóa bài hát khỏi hàng chờ")
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.white)
                 .lineLimit(1)
-                .minimumScaleFactor(0.85)
+
+            Spacer(minLength: 4)
 
             Button {
-                toastDismissTask?.cancel()
-                let haptic = UIImpactFeedbackGenerator(style: .light)
-                haptic.impactOccurred()
-                withAnimation(.spring(response: 0.34, dampingFraction: 0.84)) {
-                    player.undoRemoveFromQueue(removed)
-                    lastRemovedItem = nil
-                }
+                undoLastDelete()
             } label: {
                 Text("Hoàn tác")
                     .font(.caption.bold())
-                    .foregroundStyle(settings.accentColor)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
-                    .background(.white.opacity(0.16), in: Capsule())
+                    .foregroundStyle(.black)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(.white, in: Capsule())
             }
             .buttonStyle(.plain)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
-        .aeriLiquidGlass(in: Capsule())
-        .overlay {
-            Capsule()
-                .strokeBorder(.white.opacity(0.16), lineWidth: 0.6)
-        }
-        .shadow(color: .black.opacity(0.40), radius: 16, y: 6)
-    }
-
-    private func deleteRow(at index: Int) {
-        openedRowKey = nil
-        var removed: AudioPlayerManager.RemovedQueueItem?
-        withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) {
-            removed = player.removeTrackFromQueue(at: index)
-        }
-        guard let removed else { return }
-
-        infoToastMessage = nil
-        lastRemovedItem = removed
-        scheduleToastDismiss(seconds: 5.0)
-    }
-
-    private func showInfoToast(_ text: String) {
-        lastRemovedItem = nil
-        infoToastMessage = text
-        scheduleToastDismiss(seconds: 2.2)
-    }
-
-    private func scheduleToastDismiss(seconds: Double) {
-        toastDismissTask?.cancel()
-        toastDismissTask = Task { @MainActor in
-            try? await Task.sleep(for: .seconds(seconds))
-            guard !Task.isCancelled else { return }
-            withAnimation(.easeOut(duration: 0.24)) {
-                lastRemovedItem = nil
-                infoToastMessage = nil
-            }
-        }
+        .background(.black.opacity(0.65), in: Capsule())
+        .aeriLiquidGlass(in: Capsule(), interactive: true)
+        .shadow(color: .black.opacity(0.45), radius: 14, y: 6)
+        .padding(.horizontal, 6)
     }
 }
 
-/// Interactive 120fps swipeable queue row:
-/// - Gentle left swipe reveals 3 pill actions (Tim · Phát tiếp · Xóa).
-/// - Deep left swipe arms a vivid expanding crimson danger highlight ("Thả để xóa") with tactile haptic warning.
+/// Interactive queue row supporting gentle swipe (3 action buttons) and deep swipe (highlighted red auto-delete).
 private struct SwipeableQueueRow: View {
-    let rowKey: String
     let track: Track
     let isCurrent: Bool
     let isPlaying: Bool
     let isLiked: Bool
-    let canPrioritizeNext: Bool
-    let canDelete: Bool
     let accentColor: Color
-    @Binding var openedRowKey: String?
+    let isOpen: Bool
+    let onOpenChanged: (Bool) -> Void
     let onTap: () -> Void
     let onToggleLike: () -> Void
     let onPrioritizeNext: () -> Void
     let onDelete: () -> Void
 
     @State private var dragOffset: CGFloat = 0
-    @State private var baseOffset: CGFloat = 0
-    @State private var isDraggingHorizontally = false
-    @State private var isDeleteArmed = false
+    @State private var isHorizontalDragging = false
+    @State private var crossedDeleteThreshold = false
 
-    private let actionsWidth: CGFloat = 198
-    private let openSnapThreshold: CGFloat = -56
-    private let fullDeleteThreshold: CGFloat = -210
+    private let actionTrayWidth: CGFloat = 192
+    private let fullDeleteThreshold: CGFloat = -205
 
-    private var revealedWidth: CGFloat {
-        max(0, -dragOffset)
+    private var effectiveOffset: CGFloat {
+        isHorizontalDragging ? dragOffset : (isOpen ? -actionTrayWidth : 0)
+    }
+
+    private var isDeleteArmed: Bool {
+        !isCurrent && effectiveOffset <= fullDeleteThreshold
     }
 
     var body: some View {
         ZStack(alignment: .trailing) {
-            // Trailing action tray (3 buttons on gentle swipe -> vivid red danger bar on hard swipe)
-            if revealedWidth > 2 {
-                trailingActionTray
+            // Trailing action tray revealed when swiping left
+            if effectiveOffset < -2 {
+                trailingActionsTray
             }
 
-            // Foreground song row
-            HStack(spacing: 12) {
-                ZStack {
-                    ArtworkImage(url: track.highResArtworkURL ?? track.thumbnailURL, size: 44, cornerRadius: 7)
-                    if isCurrent {
-                        RoundedRectangle(cornerRadius: 7, style: .continuous)
-                            .fill(.black.opacity(0.45))
-                            .frame(width: 44, height: 44)
-                        Image(systemName: isPlaying ? "waveform" : "pause.fill")
-                            .font(.caption.bold())
-                            .foregroundStyle(.white)
-                            .symbolEffect(.variableColor.iterative, isActive: isPlaying)
+            // Main track row card
+            rowContent
+                .background(
+                    isCurrent ? Color.white.opacity(0.16) : Color.white.opacity(0.05),
+                    in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                )
+                .overlay {
+                    if isDeleteArmed {
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .strokeBorder(Color.red.opacity(0.9), lineWidth: 1.8)
                     }
                 }
+                .offset(x: effectiveOffset)
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    if isOpen {
+                        withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+                            onOpenChanged(false)
+                        }
+                    } else {
+                        onTap()
+                    }
+                }
+                .simultaneousGesture(swipeGesture)
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .onChange(of: track.id) { _, _ in
+            dragOffset = 0
+            isHorizontalDragging = false
+            crossedDeleteThreshold = false
+        }
+        .onChange(of: isOpen) { _, nowOpen in
+            if !isHorizontalDragging {
+                withAnimation(.spring(response: 0.30, dampingFraction: 0.85)) {
+                    dragOffset = nowOpen ? -actionTrayWidth : 0
+                }
+            }
+        }
+    }
 
-                VStack(alignment: .leading, spacing: 2) {
+    private var rowContent: some View {
+        HStack(spacing: 12) {
+            ZStack {
+                ArtworkImage(url: track.highResArtworkURL ?? track.thumbnailURL, size: 44, cornerRadius: 7)
+                if isCurrent {
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(.black.opacity(0.45))
+                        .frame(width: 44, height: 44)
+                    Image(systemName: isPlaying ? "waveform" : "pause.fill")
+                        .font(.caption.bold())
+                        .foregroundStyle(.white)
+                        .symbolEffect(.variableColor.iterative, isActive: isPlaying)
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 5) {
                     Text(track.title)
                         .font(.subheadline.weight(isCurrent ? .bold : .medium))
                         .foregroundStyle(isCurrent ? accentColor : .white)
                         .lineLimit(1)
-                    Text(track.artistLine)
-                        .font(.caption)
-                        .foregroundStyle(.white.opacity(0.68))
-                        .lineLimit(1)
+                    if isLiked {
+                        Image(systemName: "heart.fill")
+                            .font(.system(size: 10))
+                            .foregroundStyle(accentColor)
+                    }
                 }
-
-                Spacer(minLength: 8)
-
-                if isLiked {
-                    Image(systemName: "heart.fill")
-                        .font(.caption2)
-                        .foregroundStyle(Color(red: 1.0, green: 0.27, blue: 0.44))
-                }
-
-                if !track.formattedDuration.isEmpty {
-                    Text(track.formattedDuration)
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.white.opacity(0.62))
-                }
+                Text(track.artistLine)
+                    .font(.caption)
+                    .foregroundStyle(.white.opacity(0.68))
+                    .lineLimit(1)
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 8)
-            .background(
-                isDeleteArmed
-                    ? Color.red.opacity(0.26)
-                    : (isCurrent ? Color.white.opacity(0.14) : Color.white.opacity(0.04)),
-                in: RoundedRectangle(cornerRadius: 12, style: .continuous)
-            )
-            .overlay {
-                if isDeleteArmed {
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .strokeBorder(Color.red.opacity(0.85), lineWidth: 1.2)
-                }
-            }
-            .contentShape(Rectangle())
-            .offset(x: dragOffset)
-            .onTapGesture {
-                if dragOffset < -10 {
-                    closeRow()
-                } else {
-                    onTap()
-                }
-            }
-            .highPriorityGesture(swipeGesture)
-        }
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .onChange(of: openedRowKey) { _, newKey in
-            if newKey != rowKey && dragOffset != 0 {
-                closeRow()
+
+            Spacer(minLength: 8)
+
+            if !track.formattedDuration.isEmpty {
+                Text(track.formattedDuration)
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.white.opacity(0.62))
             }
         }
-        .onChange(of: track.id) { _, _ in
-            dragOffset = 0
-            baseOffset = 0
-            isDeleteArmed = false
-            isDraggingHorizontally = false
-        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
     }
 
     @ViewBuilder
-    private var trailingActionTray: some View {
-        if isDeleteArmed && canDelete {
-            // Unmistakable full-swipe destructive danger state
+    private var trailingActionsTray: some View {
+        let revealedWidth = max(0, -effectiveOffset)
+
+        if isDeleteArmed {
+            // Prominent red destructive highlight so user clearly sees strong swipe will remove the song
             HStack(spacing: 8) {
                 Spacer()
                 Image(systemName: "trash.fill")
@@ -298,50 +285,42 @@ private struct SwipeableQueueRow: View {
                     .scaleEffect(1.18)
                 Text("Thả để xóa")
                     .font(.caption.bold())
-                Spacer()
             }
             .foregroundStyle(.white)
-            .frame(width: max(actionsWidth, revealedWidth))
-            .frame(maxHeight: .infinity)
+            .padding(.horizontal, 18)
+            .frame(width: revealedWidth, height: 60)
             .background(
                 LinearGradient(
-                    colors: [Color(red: 0.96, green: 0.16, blue: 0.22), Color(red: 0.78, green: 0.08, blue: 0.14)],
+                    colors: [Color.red.opacity(0.95), Color(red: 0.78, green: 0.08, blue: 0.14)],
                     startPoint: .leading,
                     endPoint: .trailing
-                ),
-                in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                )
             )
             .transition(.opacity)
         } else {
-            HStack(spacing: 5) {
-                // 1. Tim bài hát (Heart)
+            // 3 crisp swipe options: Tim bài hát · Ưu tiên phát tiếp · Xóa khỏi hàng chờ
+            HStack(spacing: 0) {
                 Button {
                     let haptic = UIImpactFeedbackGenerator(style: .light)
                     haptic.impactOccurred()
-                    closeRow()
                     onToggleLike()
                 } label: {
                     VStack(spacing: 3) {
-                        Image(systemName: isLiked ? "heart.slash.fill" : "heart.fill")
+                        Image(systemName: isLiked ? "heart.fill" : "heart")
                             .font(.subheadline.weight(.semibold))
                         Text(isLiked ? "Bỏ tim" : "Tim")
                             .font(.system(size: 10, weight: .semibold))
                     }
                     .foregroundStyle(.white)
-                    .frame(width: 62)
-                    .frame(maxHeight: .infinity)
-                    .background(Color(red: 0.96, green: 0.22, blue: 0.42), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .frame(width: 64, height: 60)
+                    .background(Color.pink.opacity(0.88))
                 }
                 .buttonStyle(.plain)
 
-                // 2. Ưu tiên phát tiếp theo (Play Next)
                 Button {
                     let haptic = UIImpactFeedbackGenerator(style: .light)
                     haptic.impactOccurred()
-                    closeRow()
-                    if canPrioritizeNext {
-                        onPrioritizeNext()
-                    }
+                    onPrioritizeNext()
                 } label: {
                     VStack(spacing: 3) {
                         Image(systemName: "text.line.first.and.arrowtriangle.forward")
@@ -349,22 +328,16 @@ private struct SwipeableQueueRow: View {
                         Text("Phát tiếp")
                             .font(.system(size: 10, weight: .semibold))
                     }
-                    .foregroundStyle(.white.opacity(canPrioritizeNext ? 1.0 : 0.45))
-                    .frame(width: 64)
-                    .frame(maxHeight: .infinity)
-                    .background(
-                        Color(red: 0.12, green: 0.50, blue: 0.96).opacity(canPrioritizeNext ? 1.0 : 0.45),
-                        in: RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    )
+                    .foregroundStyle(.white)
+                    .frame(width: 64, height: 60)
+                    .background(Color.indigo.opacity(isCurrent ? 0.40 : 0.90))
                 }
                 .buttonStyle(.plain)
-                .disabled(!canPrioritizeNext)
+                .disabled(isCurrent)
 
-                // 3. Xóa khỏi hàng chờ (Remove)
                 Button {
                     let haptic = UINotificationFeedbackGenerator()
                     haptic.notificationOccurred(.warning)
-                    closeRow()
                     onDelete()
                 } label: {
                     VStack(spacing: 3) {
@@ -373,97 +346,74 @@ private struct SwipeableQueueRow: View {
                         Text("Xóa")
                             .font(.system(size: 10, weight: .semibold))
                     }
-                    .foregroundStyle(.white.opacity(canDelete ? 1.0 : 0.45))
-                    .frame(width: 62)
-                    .frame(maxHeight: .infinity)
-                    .background(
-                        Color(red: 0.92, green: 0.20, blue: 0.24).opacity(canDelete ? 1.0 : 0.45),
-                        in: RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    )
+                    .foregroundStyle(.white)
+                    .frame(width: 64, height: 60)
+                    .background(Color.red.opacity(isCurrent ? 0.35 : 0.92))
                 }
                 .buttonStyle(.plain)
-                .disabled(!canDelete)
+                .disabled(isCurrent)
             }
-            .padding(.leading, 4)
-            .frame(width: min(actionsWidth, max(revealedWidth, 0)), alignment: .trailing)
-            .clipped()
+            .frame(width: min(actionTrayWidth, max(actionTrayWidth, revealedWidth)), alignment: .trailing)
         }
     }
 
     private var swipeGesture: some Gesture {
-        DragGesture(minimumDistance: 12)
+        DragGesture(minimumDistance: 14)
             .onChanged { value in
                 let dx = value.translation.width
                 let dy = value.translation.height
-                if !isDraggingHorizontally {
-                    guard abs(dx) > abs(dy) * 1.15 else { return }
-                    isDraggingHorizontally = true
-                    baseOffset = dragOffset
-                    if openedRowKey != rowKey {
-                        openedRowKey = rowKey
-                    }
+                if !isHorizontalDragging {
+                    guard abs(dx) > abs(dy) * 1.25 else { return }
+                    isHorizontalDragging = true
                 }
 
-                let proposed = baseOffset + dx
-                if proposed > 0 {
-                    // Slight resistance when pulling right past closed
-                    dragOffset = proposed * 0.15
-                } else if !canDelete {
-                    dragOffset = max(-actionsWidth, proposed)
-                } else {
-                    dragOffset = max(-310, proposed)
-                }
+                let base: CGFloat = isOpen ? -actionTrayWidth : 0
+                let raw = base + dx
+                let minAllowed: CGFloat = isCurrent ? -actionTrayWidth : -300
+                let clamped = min(0, max(minAllowed, raw))
+                dragOffset = clamped
 
-                let shouldArmDelete = canDelete && dragOffset <= fullDeleteThreshold
-                if shouldArmDelete != isDeleteArmed {
-                    let haptic = UIImpactFeedbackGenerator(style: shouldArmDelete ? .medium : .light)
-                    haptic.impactOccurred()
-                    withAnimation(.spring(response: 0.22, dampingFraction: 0.80)) {
-                        isDeleteArmed = shouldArmDelete
+                // Distinct warning haptic right as the finger crosses the auto-delete threshold
+                let armedNow = !isCurrent && clamped <= fullDeleteThreshold
+                if armedNow != crossedDeleteThreshold {
+                    crossedDeleteThreshold = armedNow
+                    if armedNow {
+                        let warning = UINotificationFeedbackGenerator()
+                        warning.notificationOccurred(.warning)
+                    } else {
+                        let tick = UIImpactFeedbackGenerator(style: .light)
+                        tick.impactOccurred()
                     }
                 }
             }
             .onEnded { value in
-                guard isDraggingHorizontally else { return }
-                isDraggingHorizontally = false
+                guard isHorizontalDragging else { return }
+                isHorizontalDragging = false
+                crossedDeleteThreshold = false
 
-                let predicted = baseOffset + value.predictedEndTranslation.width
-                let committedFullDelete = canDelete && (isDeleteArmed || (dragOffset < -150 && predicted < -275))
+                let predictedX = (isOpen ? -actionTrayWidth : 0) + value.predictedEndTranslation.width
+                let shouldAutoDelete = !isCurrent && (dragOffset <= fullDeleteThreshold || predictedX <= -285)
 
-                if committedFullDelete {
-                    let haptic = UINotificationFeedbackGenerator()
-                    haptic.notificationOccurred(.warning)
+                if shouldAutoDelete {
                     withAnimation(.easeIn(duration: 0.16)) {
-                        dragOffset = -360
+                        dragOffset = -340
                     }
                     Task { @MainActor in
                         try? await Task.sleep(for: .milliseconds(140))
                         dragOffset = 0
-                        baseOffset = 0
-                        isDeleteArmed = false
                         onDelete()
                     }
-                } else if dragOffset <= openSnapThreshold || predicted <= -115 {
-                    withAnimation(.spring(response: 0.30, dampingFraction: 0.82)) {
-                        dragOffset = -actionsWidth
-                        baseOffset = -actionsWidth
-                        isDeleteArmed = false
+                } else if dragOffset < -58 || (value.translation.width < -45 && !isOpen) {
+                    withAnimation(.spring(response: 0.30, dampingFraction: 0.84)) {
+                        dragOffset = -actionTrayWidth
+                        onOpenChanged(true)
                     }
-                    openedRowKey = rowKey
                 } else {
-                    closeRow()
+                    withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
+                        dragOffset = 0
+                        onOpenChanged(false)
+                    }
                 }
             }
-    }
-
-    private func closeRow() {
-        withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
-            dragOffset = 0
-            baseOffset = 0
-            isDeleteArmed = false
-        }
-        if openedRowKey == rowKey {
-            openedRowKey = nil
-        }
     }
 }
