@@ -498,4 +498,51 @@ final class CoreParserTests: XCTestCase {
         XCTAssertEqual(endpoint?.browseId, "VLOLAK5uy_top50")
         XCTAssertEqual(endpoint?.params, "ggMCCAI%3D")
     }
+
+    func testQueuePrioritizeNextRemoveAndUndo() {
+        let t0 = Track(id: "q0", title: "Zero")
+        let t1 = Track(id: "q1", title: "One")
+        let t2 = Track(id: "q2", title: "Two")
+        let t3 = Track(id: "q3", title: "Three")
+
+        // Prioritize track at index 3 to play immediately after current index 1
+        let prioritized = AudioPlayerManager.queuePrioritizingNext([t0, t1, t2, t3], currentIndex: 1, fromIndex: 3)
+        XCTAssertEqual(prioritized?.queue.map(\.id), ["q0", "q1", "q3", "q2"])
+        XCTAssertEqual(prioritized?.currentIndex, 1)
+
+        // Prioritize past track at index 0 to play immediately after current index 1
+        let fromPast = AudioPlayerManager.queuePrioritizingNext([t0, t1, t2, t3], currentIndex: 1, fromIndex: 0)
+        XCTAssertEqual(fromPast?.queue.map(\.id), ["q1", "q0", "q2", "q3"])
+        XCTAssertEqual(fromPast?.currentIndex, 0)
+
+        // Remove upcoming track at index 2 then Undo back to exact original position
+        let removedRes = AudioPlayerManager.queueRemoving([t0, t1, t2, t3], currentIndex: 1, at: 2)
+        XCTAssertNotNil(removedRes)
+        XCTAssertEqual(removedRes?.queue.map(\.id), ["q0", "q1", "q3"])
+        XCTAssertEqual(removedRes?.currentIndex, 1)
+        XCTAssertEqual(removedRes?.needsRestartCurrent, false)
+
+        if let removedRes {
+            let restored = AudioPlayerManager.queueRestoring(
+                removedRes.queue,
+                currentIndex: removedRes.currentIndex,
+                item: removedRes.removed
+            )
+            XCTAssertEqual(restored.queue.map(\.id), ["q0", "q1", "q2", "q3"])
+            XCTAssertEqual(restored.currentIndex, 1)
+        }
+
+        // Remove past track at index 0 -> currentIndex shifts down, Undo restores currentIndex back up
+        let removedPast = AudioPlayerManager.queueRemoving([t0, t1, t2], currentIndex: 1, at: 0)
+        XCTAssertEqual(removedPast?.currentIndex, 0)
+        if let removedPast {
+            let restoredPast = AudioPlayerManager.queueRestoring(
+                removedPast.queue,
+                currentIndex: removedPast.currentIndex,
+                item: removedPast.removed
+            )
+            XCTAssertEqual(restoredPast.queue.map(\.id), ["q0", "q1", "q2"])
+            XCTAssertEqual(restoredPast.currentIndex, 1)
+        }
+    }
 }

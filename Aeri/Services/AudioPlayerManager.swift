@@ -178,12 +178,102 @@ final class AudioPlayerManager {
         startCurrentTrack()
     }
 
+    struct RemovedQueueItem: Sendable, Equatable {
+        let track: Track
+        let originalIndex: Int
+    }
+
     func removeFromQueue(at offsets: IndexSet) {
         for idx in offsets.sorted(by: >) {
             guard idx != currentIndex, idx < queue.count else { continue }
             queue.remove(at: idx)
             if idx < currentIndex { currentIndex -= 1 }
         }
+    }
+
+    /// Moves the queued track at `index` to play immediately after the current song.
+    func prioritizeNextInQueue(fromIndex index: Int) {
+        guard let result = Self.queuePrioritizingNext(queue, currentIndex: currentIndex, fromIndex: index) else { return }
+        queue = result.queue
+        currentIndex = result.currentIndex
+        persistPlaybackState()
+    }
+
+    /// Removes the queued track at `index` and returns a snapshot so the user can Undo it cleanly.
+    @discardableResult
+    func removeTrackFromQueue(at index: Int) -> RemovedQueueItem? {
+        guard let result = Self.queueRemoving(queue, currentIndex: currentIndex, at: index) else { return nil }
+        queue = result.queue
+        currentIndex = result.currentIndex
+        if let boundary = playlistOriginalCount, index < boundary {
+            playlistOriginalCount = max(0, boundary - 1)
+        }
+        if result.needsRestartCurrent {
+            startCurrentTrack()
+        } else {
+            ensureInfiniteQueueIfNeeded()
+            persistPlaybackState()
+        }
+        return result.removed
+    }
+
+    /// Restores a previously removed track back to its exact original position in the queue.
+    func undoRemoveFromQueue(_ item: RemovedQueueItem) {
+        let result = Self.queueRestoring(queue, currentIndex: currentIndex, item: item)
+        queue = result.queue
+        currentIndex = result.currentIndex
+        if let boundary = playlistOriginalCount, item.originalIndex <= boundary {
+            playlistOriginalCount = boundary + 1
+        }
+        persistPlaybackState()
+    }
+
+    nonisolated static func queuePrioritizingNext(
+        _ queue: [Track],
+        currentIndex: Int,
+        fromIndex: Int
+    ) -> (queue: [Track], currentIndex: Int)? {
+        guard queue.indices.contains(fromIndex),
+              queue.indices.contains(currentIndex),
+              fromIndex != currentIndex else { return nil }
+        var copy = queue
+        let track = copy.remove(at: fromIndex)
+        let adjustedCurrent = fromIndex < currentIndex ? currentIndex - 1 : currentIndex
+        let insertIdx = min(adjustedCurrent + 1, copy.count)
+        copy.insert(track, at: insertIdx)
+        return (copy, adjustedCurrent)
+    }
+
+    nonisolated static func queueRemoving(
+        _ queue: [Track],
+        currentIndex: Int,
+        at index: Int
+    ) -> (queue: [Track], currentIndex: Int, removed: RemovedQueueItem, needsRestartCurrent: Bool)? {
+        guard queue.indices.contains(index), queue.count > 1 else { return nil }
+        var copy = queue
+        let track = copy.remove(at: index)
+        let removed = RemovedQueueItem(track: track, originalIndex: index)
+
+        if index < currentIndex {
+            return (copy, currentIndex - 1, removed, false)
+        } else if index > currentIndex {
+            return (copy, currentIndex, removed, false)
+        } else {
+            let nextCurrent = min(index, copy.count - 1)
+            return (copy, nextCurrent, removed, true)
+        }
+    }
+
+    nonisolated static func queueRestoring(
+        _ queue: [Track],
+        currentIndex: Int,
+        item: RemovedQueueItem
+    ) -> (queue: [Track], currentIndex: Int) {
+        var copy = queue
+        let insertIdx = max(0, min(item.originalIndex, copy.count))
+        copy.insert(item.track, at: insertIdx)
+        let adjustedCurrent = (insertIdx <= currentIndex && currentIndex >= 0) ? currentIndex + 1 : currentIndex
+        return (copy, adjustedCurrent)
     }
 
     func moveInQueue(from source: IndexSet, to destination: Int) {
