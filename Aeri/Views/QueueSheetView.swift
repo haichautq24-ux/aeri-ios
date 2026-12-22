@@ -8,17 +8,23 @@ import UIKit
 /// - Deleting shows a pure iOS 26 Liquid Glass toast at the bottom center ("Đã xóa bài hát khỏi hàng chờ" + "Hoàn tác") with spring entrance/exit.
 /// - Long-pressing (~0.3s) buzzes with haptic feedback, lifts the row, and lets the user drag it smoothly to any position in the queue.
 struct InlineQueueView: View {
-    private struct DeletedQueueEntry: Equatable {
-        let id = UUID()
-        let track: Track
-        let originalIndex: Int
+    private enum QueueToastState: Equatable {
+        case deleted(id: UUID, track: Track, originalIndex: Int)
+        case info(id: UUID, icon: String, tint: Color, message: String)
+
+        var id: UUID {
+            switch self {
+            case let .deleted(id, _, _), let .info(id, _, _, _):
+                return id
+            }
+        }
     }
 
     @Environment(AudioPlayerManager.self) private var player
     @Environment(SettingsStore.self) private var settings
 
     @State private var openRowKey: String?
-    @State private var deletedToast: DeletedQueueEntry?
+    @State private var activeToast: QueueToastState?
     @State private var toastHideTask: Task<Void, Never>?
 
     // Live long-press reorder state
@@ -47,111 +53,238 @@ struct InlineQueueView: View {
                 }
                 .buttonStyle(.plain)
 
-                ScrollView(showsIndicators: false) {
-                    LazyVStack(spacing: 6) {
-                        ForEach(Array(player.queue.enumerated()), id: \.offset) { index, track in
-                            let isCurrent = (index == player.currentIndex)
-                            let rowKey = "\(index)-\(track.id)"
-                            let isLiked = player.likedTrackIds.contains(track.id)
-                            let isBeingDragged = (draggingIndex == index)
+                GeometryReader { listGeo in
+                    ScrollViewReader { proxy in
+                        let remainingCount = max(1, player.queue.count - max(0, player.currentIndex))
+                        let remainingHeight = CGFloat(remainingCount) * rowStride
+                        let extraBottomForTopPin: CGFloat = player.currentIndex > 0
+                            ? max(0, listGeo.size.height - remainingHeight - 4)
+                            : 0
+                        let bottomPadding = max(activeToast != nil ? 86 : 24, extraBottomForTopPin + 24)
 
-                            SwipeableQueueRow(
-                                rowKey: rowKey,
-                                track: track,
-                                isCurrent: isCurrent,
-                                isPlaying: player.isPlaying,
-                                isLiked: isLiked,
-                                isBeingDragged: isBeingDragged,
-                                isAnyRowReordering: draggingIndex != nil,
-                                accentColor: settings.accentColor,
-                                openRowKey: $openRowKey,
-                                onTap: {
-                                    openRowKey = nil
-                                    player.jumpToQueueIndex(index)
-                                },
-                                onToggleLike: {
-                                    Task { await player.toggleLike(track) }
-                                },
-                                onPrioritizeNext: {
-                                    withAnimation(.spring(response: 0.34, dampingFraction: 0.84)) {
-                                        player.prioritizeNextInQueue(at: index)
+                        ScrollView(showsIndicators: false) {
+                            LazyVStack(alignment: .leading, spacing: 6) {
+                                // Small "Đã phát" caption at the top whenever there are already-played songs above current
+                                if player.currentIndex > 0 {
+                                    HStack(spacing: 5) {
+                                        Image(systemName: "clock.arrow.circlepath")
+                                            .font(.caption2.weight(.semibold))
+                                        Text("Đã phát")
+                                            .font(.caption.weight(.semibold))
                                     }
-                                },
-                                onDelete: {
-                                    handleDelete(at: index)
-                                },
-                                onReorderBegan: { windowY in
-                                    openRowKey = nil
-                                    UIImpactFeedbackGenerator(style: .heavy).impactOccurred()
-                                    withAnimation(.spring(response: 0.24, dampingFraction: 0.82)) {
-                                        draggingIndex = index
-                                        dragAnchorWindowY = windowY
-                                        dragOffsetY = 0
-                                    }
-                                },
-                                onReorderChanged: { windowY in
-                                    handleReorderDrag(windowY: windowY)
-                                },
-                                onReorderEnded: {
-                                    UIImpactFeedbackGenerator(style: .soft).impactOccurred()
-                                    withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) {
-                                        draggingIndex = nil
-                                        dragOffsetY = 0
-                                    }
+                                    .foregroundStyle(.white.opacity(0.54))
+                                    .padding(.horizontal, 4)
+                                    .padding(.top, 2)
+                                    .padding(.bottom, 2)
                                 }
-                            )
-                            .offset(y: isBeingDragged ? dragOffsetY : 0)
-                            .scaleEffect(isBeingDragged ? 1.03 : 1.0)
-                            .zIndex(isBeingDragged ? 50 : 0)
+
+                                ForEach(Array(player.queue.enumerated()), id: \.offset) { index, track in
+                                    let isCurrent = (index == player.currentIndex)
+                                    let isPlayed = (index < player.currentIndex)
+                                    let rowKey = "\(index)-\(track.id)"
+                                    let isLiked = player.likedTrackIds.contains(track.id)
+                                    let isBeingDragged = (draggingIndex == index)
+
+                                    SwipeableQueueRow(
+                                        rowKey: rowKey,
+                                        track: track,
+                                        isCurrent: isCurrent,
+                                        isPlayed: isPlayed,
+                                        isPlaying: player.isPlaying,
+                                        isLiked: isLiked,
+                                        isBeingDragged: isBeingDragged,
+                                        isAnyRowReordering: draggingIndex != nil,
+                                        accentColor: settings.accentColor,
+                                        openRowKey: $openRowKey,
+                                        onTap: {
+                                            openRowKey = nil
+                                            player.jumpToQueueIndex(index)
+                                        },
+                                        onToggleLike: {
+                                            handleToggleLike(track)
+                                        },
+                                        onPrioritizeNext: {
+                                            handlePrioritizeNext(at: index)
+                                        },
+                                        onDelete: {
+                                            handleDelete(at: index)
+                                        },
+                                        onReorderBegan: { windowY in
+                                            openRowKey = nil
+                                            UIImpactFeedbackGenerator(style: .heavy).impactOccurred()
+                                            withAnimation(.spring(response: 0.24, dampingFraction: 0.82)) {
+                                                draggingIndex = index
+                                                dragAnchorWindowY = windowY
+                                                dragOffsetY = 0
+                                            }
+                                        },
+                                        onReorderChanged: { windowY in
+                                            handleReorderDrag(windowY: windowY)
+                                        },
+                                        onReorderEnded: {
+                                            UIImpactFeedbackGenerator(style: .soft).impactOccurred()
+                                            withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) {
+                                                draggingIndex = nil
+                                                dragOffsetY = 0
+                                            }
+                                        }
+                                    )
+                                    .id("queue-row-\(index)")
+                                    .offset(y: isBeingDragged ? dragOffsetY : 0)
+                                    .scaleEffect(isBeingDragged ? 1.03 : 1.0)
+                                    .zIndex(isBeingDragged ? 50 : 0)
+                                }
+                            }
+                            .padding(.bottom, bottomPadding)
+                        }
+                        .scrollDisabled(draggingIndex != nil)
+                        .onAppear {
+                            scrollToCurrentTrack(proxy: proxy, animated: false)
+                            Task { @MainActor in
+                                try? await Task.sleep(for: .milliseconds(80))
+                                scrollToCurrentTrack(proxy: proxy, animated: false)
+                            }
+                        }
+                        .onChange(of: player.currentIndex) { _, _ in
+                            guard draggingIndex == nil else { return }
+                            Task { @MainActor in
+                                await Task.yield()
+                                scrollToCurrentTrack(proxy: proxy, animated: true)
+                            }
+                        }
+                        .onChange(of: player.currentTrack?.id) { _, _ in
+                            guard draggingIndex == nil else { return }
+                            Task { @MainActor in
+                                await Task.yield()
+                                scrollToCurrentTrack(proxy: proxy, animated: true)
+                            }
                         }
                     }
-                    .padding(.bottom, deletedToast != nil ? 80 : 20)
                 }
-                .scrollDisabled(draggingIndex != nil)
             }
 
-            // Pure iOS 26 Liquid Glass Undo Toast centered at the bottom
-            if let entry = deletedToast {
-                HStack(spacing: 10) {
-                    Image(systemName: "trash.circle.fill")
-                        .font(.body)
-                        .foregroundStyle(Color(red: 1.0, green: 0.38, blue: 0.38))
-
-                    Text("Đã xóa bài hát khỏi hàng chờ")
-                        .font(.footnote.weight(.semibold))
-                        .foregroundStyle(.white)
-                        .lineLimit(1)
-
-                    Button {
-                        handleUndo(entry)
-                    } label: {
-                        Text("Hoàn tác")
-                            .font(.footnote.bold())
-                            .foregroundStyle(.black)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 6)
-                            .background(.white.opacity(0.95), in: Capsule())
-                    }
-                    .buttonStyle(.plain)
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 10)
-                .aeriLiquidGlass(in: Capsule(), tint: Color.white.opacity(0.08), interactive: true)
-                .shadow(color: .black.opacity(0.32), radius: 18, y: 8)
-                .padding(.bottom, 10)
-                .transition(
-                    .asymmetric(
-                        insertion: .move(edge: .bottom)
-                            .combined(with: .scale(scale: 0.86, anchor: .bottom))
-                            .combined(with: .opacity),
-                        removal: .move(edge: .bottom)
-                            .combined(with: .scale(scale: 0.92, anchor: .bottom))
-                            .combined(with: .opacity)
+            // Pure iOS 26 Liquid Glass Toast centered at the bottom
+            if let toast = activeToast {
+                toastBanner(for: toast)
+                    .padding(.bottom, 10)
+                    .transition(
+                        .asymmetric(
+                            insertion: .move(edge: .bottom)
+                                .combined(with: .scale(scale: 0.86, anchor: .bottom))
+                                .combined(with: .opacity),
+                            removal: .move(edge: .bottom)
+                                .combined(with: .scale(scale: 0.92, anchor: .bottom))
+                                .combined(with: .opacity)
+                        )
                     )
-                )
             }
         }
-        .animation(.spring(response: 0.36, dampingFraction: 0.80), value: deletedToast)
+        .animation(.spring(response: 0.36, dampingFraction: 0.80), value: activeToast)
+    }
+
+    @ViewBuilder
+    private func toastBanner(for toast: QueueToastState) -> some View {
+        switch toast {
+        case let .deleted(_, track, originalIndex):
+            HStack(spacing: 10) {
+                Image(systemName: "trash.circle.fill")
+                    .font(.body)
+                    .foregroundStyle(Color(red: 1.0, green: 0.38, blue: 0.38))
+
+                Text("Đã xóa bài hát khỏi hàng chờ")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+
+                Button {
+                    handleUndo(track: track, originalIndex: originalIndex)
+                } label: {
+                    Text("Hoàn tác")
+                        .font(.footnote.bold())
+                        .foregroundStyle(.black)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(.white.opacity(0.95), in: Capsule())
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .aeriLiquidGlass(in: Capsule(), tint: Color.white.opacity(0.08), interactive: true)
+            .shadow(color: .black.opacity(0.32), radius: 18, y: 8)
+
+        case let .info(_, icon, tint, message):
+            HStack(spacing: 8) {
+                Image(systemName: icon)
+                    .font(.subheadline.bold())
+                    .foregroundStyle(tint)
+                Text(message)
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+            .aeriLiquidGlass(in: Capsule(), tint: Color.white.opacity(0.08), interactive: false)
+            .shadow(color: .black.opacity(0.28), radius: 16, y: 6)
+        }
+    }
+
+    private func scrollToCurrentTrack(proxy: ScrollViewProxy, animated: Bool) {
+        let idx = player.currentIndex
+        guard idx >= 0, idx < player.queue.count else { return }
+        let targetId = "queue-row-\(idx)"
+        if animated {
+            withAnimation(.spring(response: 0.36, dampingFraction: 0.86)) {
+                proxy.scrollTo(targetId, anchor: .top)
+            }
+        } else {
+            proxy.scrollTo(targetId, anchor: .top)
+        }
+    }
+
+    private func showToast(_ toast: QueueToastState, duration: Double) {
+        withAnimation(.spring(response: 0.36, dampingFraction: 0.80)) {
+            activeToast = toast
+        }
+        toastHideTask?.cancel()
+        toastHideTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(duration))
+            guard !Task.isCancelled, activeToast?.id == toast.id else { return }
+            withAnimation(.spring(response: 0.30, dampingFraction: 0.88)) {
+                activeToast = nil
+            }
+        }
+    }
+
+    private func handleToggleLike(_ track: Track) {
+        let willLike = !player.likedTrackIds.contains(track.id)
+        Task { await player.toggleLike(track) }
+        showToast(
+            .info(
+                id: UUID(),
+                icon: willLike ? "heart.fill" : "heart.slash",
+                tint: Color(red: 0.98, green: 0.30, blue: 0.48),
+                message: willLike ? "Đã thêm vào Bài hát đã thích" : "Đã bỏ khỏi Bài hát đã thích"
+            ),
+            duration: 2.2
+        )
+    }
+
+    private func handlePrioritizeNext(at index: Int) {
+        openRowKey = nil
+        withAnimation(.spring(response: 0.34, dampingFraction: 0.84)) {
+            player.prioritizeNextInQueue(at: index)
+        }
+        showToast(
+            .info(
+                id: UUID(),
+                icon: "text.line.first.and.arrowtriangle.forward",
+                tint: Color(red: 0.34, green: 0.68, blue: 1.0),
+                message: "Đã đẩy lên ưu tiên phát tiếp theo"
+            ),
+            duration: 2.2
+        )
     }
 
     private func handleReorderDrag(windowY: CGFloat) {
@@ -187,27 +320,18 @@ struct InlineQueueView: View {
             removedResult = player.removeTrackFromQueue(at: index)
         }
         guard let removed = removedResult else { return }
-
-        let entry = DeletedQueueEntry(track: removed.track, originalIndex: removed.originalIndex)
-        withAnimation(.spring(response: 0.36, dampingFraction: 0.80)) {
-            deletedToast = entry
-        }
-        toastHideTask?.cancel()
-        toastHideTask = Task { @MainActor in
-            try? await Task.sleep(for: .seconds(5.0))
-            guard !Task.isCancelled, deletedToast?.id == entry.id else { return }
-            withAnimation(.spring(response: 0.30, dampingFraction: 0.88)) {
-                deletedToast = nil
-            }
-        }
+        showToast(
+            .deleted(id: UUID(), track: removed.track, originalIndex: removed.originalIndex),
+            duration: 5.0
+        )
     }
 
-    private func handleUndo(_ entry: DeletedQueueEntry) {
+    private func handleUndo(track: Track, originalIndex: Int) {
         toastHideTask?.cancel()
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
         withAnimation(.spring(response: 0.34, dampingFraction: 0.84)) {
-            player.restoreRemovedTrack(entry.track, at: entry.originalIndex)
-            deletedToast = nil
+            player.restoreRemovedTrack(track, at: originalIndex)
+            activeToast = nil
         }
     }
 }
@@ -218,6 +342,7 @@ private struct SwipeableQueueRow: View {
     let rowKey: String
     let track: Track
     let isCurrent: Bool
+    let isPlayed: Bool
     let isPlaying: Bool
     let isLiked: Bool
     let isBeingDragged: Bool
@@ -242,149 +367,153 @@ private struct SwipeableQueueRow: View {
     private let deleteThreshold: CGFloat = 216
 
     var body: some View {
-        ZStack(alignment: .trailing) {
-            trailingActionsTray
+        let revealWidth = max(0, -offsetX)
 
-            rowContent
-                .offset(x: offsetX)
-                .contentShape(Rectangle())
-                .onTapGesture {
-                    guard !isAnyRowReordering else { return }
-                    if offsetX < -8 {
-                        closeRow()
-                    } else {
-                        onTap()
-                    }
-                }
-                .gesture(
-                    QueueHorizontalSwipeGesture(
-                        isEnabled: !isAnyRowReordering,
-                        allowRightSwipe: baseOffsetX < -4,
-                        onBegan: {
-                            isPanning = true
-                            if openRowKey != rowKey {
-                                openRowKey = rowKey
-                            }
-                        },
-                        onChanged: { dx in
-                            handlePanChanged(dx: dx)
-                        },
-                        onEnded: { dx, vx in
-                            handlePanEnded(dx: dx, vx: vx)
-                        }
-                    )
-                )
-                .gesture(
-                    QueueLongPressReorderGesture(
-                        isEnabled: offsetX > -8 && !isPanning,
-                        onBegan: onReorderBegan,
-                        onChanged: onReorderChanged,
-                        onEnded: onReorderEnded
-                    )
-                )
-        }
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .shadow(color: isBeingDragged ? .black.opacity(0.45) : .clear, radius: 14, y: 6)
-        .onChange(of: openRowKey) { _, newKey in
-            if newKey != rowKey && offsetX != 0 && !isPanning {
-                withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
-                    offsetX = 0
-                    baseOffsetX = 0
-                    isArmedToDelete = false
-                    buttonsVisible = false
+        rowContent
+            .contentShape(Rectangle())
+            .offset(x: offsetX)
+            .onTapGesture {
+                guard !isAnyRowReordering else { return }
+                if offsetX < -8 {
+                    closeRow()
+                } else {
+                    onTap()
                 }
             }
-        }
-        .onChange(of: track.id) { _, _ in
-            offsetX = 0
-            baseOffsetX = 0
-            isArmedToDelete = false
-            isPanning = false
-            buttonsVisible = false
-        }
+            .gesture(
+                QueueHorizontalSwipeGesture(
+                    isEnabled: !isAnyRowReordering,
+                    allowRightSwipe: baseOffsetX < -4,
+                    onBegan: {
+                        isPanning = true
+                        if openRowKey != rowKey {
+                            openRowKey = rowKey
+                        }
+                    },
+                    onChanged: { dx in
+                        handlePanChanged(dx: dx)
+                    },
+                    onEnded: { dx, vx in
+                        handlePanEnded(dx: dx, vx: vx)
+                    }
+                )
+            )
+            .gesture(
+                QueueLongPressReorderGesture(
+                    isEnabled: offsetX > -8 && !isPanning,
+                    onBegan: onReorderBegan,
+                    onChanged: onReorderChanged,
+                    onEnded: onReorderEnded
+                )
+            )
+            .overlay(alignment: .trailing) {
+                // Rendered ON TOP strictly inside the revealed right strip so tapping
+                // Thích / Phát tiếp / Xóa always hits the buttons directly without being
+                // intercepted by rowContent's tap or pan gestures.
+                if revealWidth > 2 {
+                    trailingActionsTray(revealWidth: revealWidth)
+                        .frame(width: revealWidth, alignment: .trailing)
+                        .frame(maxHeight: .infinity)
+                        .clipped()
+                        .allowsHitTesting(!isPanning && !isArmedToDelete)
+                }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .shadow(color: isBeingDragged ? .black.opacity(0.45) : .clear, radius: 14, y: 6)
+            .onChange(of: openRowKey) { _, newKey in
+                if newKey != rowKey && offsetX != 0 && !isPanning {
+                    withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+                        offsetX = 0
+                        baseOffsetX = 0
+                        isArmedToDelete = false
+                        buttonsVisible = false
+                    }
+                }
+            }
+            .onChange(of: track.id) { _, _ in
+                resetSwipeImmediately()
+            }
     }
 
     // MARK: - Sequential Staggered 3 Action Buttons & Destructive Warning Bar
 
     @ViewBuilder
-    private var trailingActionsTray: some View {
-        let revealWidth = max(0, -offsetX)
-        if revealWidth > 2 {
-            if !isCurrent && isArmedToDelete {
-                // Unmistakable crimson full-swipe warning banner
-                HStack(spacing: 8) {
-                    Spacer(minLength: 8)
-                    Image(systemName: "trash.fill")
-                        .font(.headline.bold())
-                        .scaleEffect(1.24)
-                    Text("Thả để xóa")
-                        .font(.subheadline.bold())
+    private func trailingActionsTray(revealWidth: CGFloat) -> some View {
+        if !isCurrent && isArmedToDelete {
+            // Unmistakable crimson full-swipe warning banner
+            HStack(spacing: 8) {
+                Spacer(minLength: 8)
+                Image(systemName: "trash.fill")
+                    .font(.headline.bold())
+                    .scaleEffect(1.24)
+                Text("Thả để xóa")
+                    .font(.subheadline.bold())
+            }
+            .foregroundStyle(.white)
+            .padding(.horizontal, 18)
+            .frame(width: revealWidth, alignment: .trailing)
+            .frame(maxHeight: .infinity)
+            .background(
+                LinearGradient(
+                    colors: [
+                        Color(red: 0.98, green: 0.16, blue: 0.20),
+                        Color(red: 0.78, green: 0.05, blue: 0.14)
+                    ],
+                    startPoint: .leading,
+                    endPoint: .trailing
+                ),
+                in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+            )
+            .overlay {
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(Color(red: 1.0, green: 0.58, blue: 0.58), lineWidth: 1.6)
+            }
+            .animation(.spring(response: 0.22, dampingFraction: 0.78), value: isArmedToDelete)
+        } else {
+            HStack(spacing: 5) {
+                // Button 1: Thích (appears 1st)
+                staggeredActionButton(
+                    title: isLiked ? "Đã thích" : "Thích",
+                    systemImage: isLiked ? "heart.fill" : "heart",
+                    color: Color(red: 0.94, green: 0.24, blue: 0.44),
+                    width: 60,
+                    order: 0
+                ) {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    onToggleLike()
+                    closeRow()
                 }
-                .foregroundStyle(.white)
-                .padding(.horizontal, 18)
-                .frame(width: revealWidth, alignment: .trailing)
-                .frame(maxHeight: .infinity)
-                .background(
-                    LinearGradient(
-                        colors: [
-                            Color(red: 0.98, green: 0.16, blue: 0.20),
-                            Color(red: 0.78, green: 0.05, blue: 0.14)
-                        ],
-                        startPoint: .leading,
-                        endPoint: .trailing
-                    ),
-                    in: RoundedRectangle(cornerRadius: 12, style: .continuous)
-                )
-                .overlay {
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .strokeBorder(Color(red: 1.0, green: 0.58, blue: 0.58), lineWidth: 1.6)
-                }
-                .animation(.spring(response: 0.22, dampingFraction: 0.78), value: isArmedToDelete)
-            } else {
-                HStack(spacing: 5) {
-                    // Button 1: Thích (appears 1st)
+
+                if !isCurrent {
+                    // Button 2: Ưu tiên phát tiếp theo (appears 2nd)
                     staggeredActionButton(
-                        title: isLiked ? "Đã thích" : "Thích",
-                        systemImage: isLiked ? "heart.fill" : "heart",
-                        color: Color(red: 0.94, green: 0.24, blue: 0.44),
-                        width: 60,
-                        order: 0
+                        title: "Phát tiếp",
+                        systemImage: "text.line.first.and.arrowtriangle.forward",
+                        color: Color(red: 0.14, green: 0.52, blue: 0.96),
+                        width: 62,
+                        order: 1
                     ) {
                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        onToggleLike()
-                        closeRow()
+                        resetSwipeImmediately()
+                        onPrioritizeNext()
                     }
 
-                    if !isCurrent {
-                        // Button 2: Ưu tiên phát tiếp theo (appears 2nd)
-                        staggeredActionButton(
-                            title: "Phát tiếp",
-                            systemImage: "text.line.first.and.arrowtriangle.forward",
-                            color: Color(red: 0.14, green: 0.52, blue: 0.96),
-                            width: 62,
-                            order: 1
-                        ) {
-                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                            onPrioritizeNext()
-                            closeRow()
-                        }
-
-                        // Button 3: Xóa khỏi danh sách chờ (appears 3rd)
-                        staggeredActionButton(
-                            title: "Xóa",
-                            systemImage: "trash.fill",
-                            color: Color(red: 0.90, green: 0.20, blue: 0.22),
-                            width: 58,
-                            order: 2
-                        ) {
-                            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                            onDelete()
-                        }
+                    // Button 3: Xóa khỏi danh sách chờ (appears 3rd)
+                    staggeredActionButton(
+                        title: "Xóa",
+                        systemImage: "trash.fill",
+                        color: Color(red: 0.90, green: 0.20, blue: 0.22),
+                        width: 58,
+                        order: 2
+                    ) {
+                        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                        resetSwipeImmediately()
+                        onDelete()
                     }
                 }
-                .padding(.leading, 6)
-                .frame(maxHeight: .infinity)
             }
+            .padding(.leading, 6)
+            .frame(maxHeight: .infinity)
         }
     }
 
@@ -408,7 +537,8 @@ private struct SwipeableQueueRow: View {
             .foregroundStyle(.white)
             .frame(width: width)
             .frame(maxHeight: .infinity)
-            .background(color.opacity(0.92), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .background(color.opacity(0.94), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
             .scaleEffect(shown ? 1.0 : 0.62)
             .offset(x: shown ? 0 : 18)
             .opacity(shown ? 1.0 : 0.0)
@@ -481,7 +611,7 @@ private struct SwipeableQueueRow: View {
                     .strokeBorder(.white.opacity(0.42), lineWidth: 1.2)
             }
         }
-        .opacity(isArmedToDelete ? 0.78 : 1.0)
+        .opacity(isArmedToDelete ? 0.78 : (isPlayed && !isBeingDragged && offsetX == 0 ? 0.68 : 1.0))
     }
 
     // MARK: - Pan State Machine
@@ -544,6 +674,17 @@ private struct SwipeableQueueRow: View {
         } else {
             closeRow()
         }
+    }
+
+    private func resetSwipeImmediately() {
+        if openRowKey == rowKey {
+            openRowKey = nil
+        }
+        offsetX = 0
+        baseOffsetX = 0
+        isArmedToDelete = false
+        isPanning = false
+        buttonsVisible = false
     }
 
     private func closeRow() {
