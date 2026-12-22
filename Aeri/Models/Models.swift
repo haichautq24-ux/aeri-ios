@@ -600,6 +600,25 @@ struct GoogleSession: Codable, Sendable {
     }
 }
 
+struct SpotifySession: Codable, Sendable {
+    var clientId: String
+    var accessToken: String
+    var refreshToken: String?
+    var expiresAt: Date
+    var accountName: String?
+    var accountAvatarURL: URL?
+    var market: String?
+    var product: String?
+
+    var isExpired: Bool {
+        Date().addingTimeInterval(90) >= expiresAt
+    }
+
+    var hasValidAuth: Bool {
+        !accessToken.isEmpty && !clientId.isEmpty
+    }
+}
+
 struct DownloadedTrack: Identifiable, Codable, Hashable, Sendable {
     var id: String { track.id }
     let track: Track

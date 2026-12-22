@@ -72,7 +72,10 @@ final class SettingsStore {
     var contentLocale: ContentLocale {
         didSet {
             defaults.set(contentLocale.rawValue, forKey: "set.contentLocale")
-            Task { await InnerTubeClient.shared.setContentLocale(contentLocale) }
+            Task {
+                await SpotifyClient.shared.setContentLocale(contentLocale)
+                await InnerTubeClient.shared.setContentLocale(contentLocale)
+            }
         }
     }
 
@@ -124,7 +127,10 @@ final class SettingsStore {
         self.contentLocale = ContentLocale(rawValue: d.string(forKey: "set.contentLocale") ?? "") ?? .vietnam
 
         let initialLocale = self.contentLocale
-        Task { await InnerTubeClient.shared.setContentLocale(initialLocale) }
+        Task {
+            await SpotifyClient.shared.setContentLocale(initialLocale)
+            await InnerTubeClient.shared.setContentLocale(initialLocale)
+        }
     }
 
     func applyEQPreset(_ preset: EQPreset) {

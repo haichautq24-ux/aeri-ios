@@ -561,4 +561,86 @@ final class CoreParserTests: XCTestCase {
         let allDone = Set(AppStartupManager.StartupMilestone.allCases)
         XCTAssertEqual(AppStartupManager.computeProgress(completed: allDone, isSignedIn: true), 1.0, accuracy: 0.001)
     }
+
+    func testSpotifyPKCEAndTrackAlbumSearchParsers() {
+        // 1. RFC 7636 PKCE base64url challenge deterministic check
+        let verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
+        let challenge = SpotifyAuthManager.codeChallenge(for: verifier)
+        XCTAssertEqual(challenge, "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM")
+
+        let authURL = SpotifyAuthManager.buildAuthorizeURL(
+            clientId: "1234567890abcdef1234567890abcdef",
+            codeChallenge: challenge,
+            state: "xyz"
+        )
+        XCTAssertNotNil(authURL)
+        let queryItems = URLComponents(url: authURL!, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        XCTAssertEqual(queryItems.first(where: { $0.name == "redirect_uri" })?.value, "vybe://callback")
+        XCTAssertEqual(queryItems.first(where: { $0.name == "code_challenge_method" })?.value, "S256")
+
+        // 2. Spotify track & album & search JSON parsing
+        let searchPayload: [String: Any] = [
+            "tracks": [
+                "items": [
+                    [
+                        "id": "4cOdK2wGLETKBW3PvgPWqT",
+                        "name": "Ai Là Người Thương Em",
+                        "duration_ms": 274000,
+                        "explicit": false,
+                        "artists": [["id": "art01", "name": "Quân A.P"]],
+                        "album": [
+                            "id": "alb01",
+                            "name": "Ai Là Người Thương Em (Single)",
+                            "images": [["url": "https://i.scdn.co/image/cover640", "width": 640]]
+                        ]
+                    ]
+                ]
+            ],
+            "albums": [
+                "items": [
+                    [
+                        "id": "alb01",
+                        "name": "Ai Là Người Thương Em (Single)",
+                        "release_date": "2019-05-01",
+                        "artists": [["id": "art01", "name": "Quân A.P"]],
+                        "images": [["url": "https://i.scdn.co/image/cover640"]]
+                    ]
+                ]
+            ],
+            "artists": [
+                "items": [
+                    [
+                        "id": "art01",
+                        "name": "Quân A.P",
+                        "followers": ["total": 1_500_000],
+                        "images": [["url": "https://i.scdn.co/image/artist640"]]
+                    ]
+                ]
+            ],
+            "playlists": ["items": []]
+        ]
+        let parsed = SpotifyClient.parseSearchResults(searchPayload)
+        XCTAssertEqual(parsed.songs.first?.id, "sp:4cOdK2wGLETKBW3PvgPWqT")
+        XCTAssertEqual(parsed.songs.first?.durationSeconds, 274)
+        XCTAssertEqual(parsed.songs.first?.albumId, "sp:alb01")
+        XCTAssertEqual(parsed.albums.first?.target, .album(id: "sp:alb01"))
+        XCTAssertEqual(parsed.artists.first?.target, .artist(id: "sp:art01"))
+
+        // 3. Spotube audio stream matcher picks exact studio duration over remix/MV mismatch
+        let spotifyTrack = parsed.songs.first!
+        let wrongRemix = Track(
+            id: "yt_remix",
+            title: "Ai Là Người Thương Em (Vinahouse Remix)",
+            artists: [ArtistLink(name: "DJ Mix", browseId: nil)],
+            durationSeconds: 340
+        )
+        let exactStudio = Track(
+            id: "yt_studio",
+            title: "Ai La Nguoi Thuong Em",
+            artists: [ArtistLink(name: "Quan A.P", browseId: nil)],
+            durationSeconds: 275
+        )
+        let matched = SpotifyClient.pickBestYouTubeMatch(for: spotifyTrack, candidates: [wrongRemix, exactStudio])
+        XCTAssertEqual(matched?.id, "yt_studio")
+    }
 }

@@ -6,67 +6,76 @@ import SwiftUI
 final class SessionStore {
     static let shared = SessionStore()
 
-    private(set) var session: GoogleSession?
+    private(set) var session: SpotifySession?
     private(set) var isSyncingAccount: Bool = false
     private(set) var syncRevision: Int = 0
     private(set) var importedHistoryCount: Int = 0
 
     var isSignedIn: Bool {
-        session?.hasAuthCookie == true
+        session?.hasValidAuth == true
     }
 
     init() {
-        self.session = KeychainStore.loadSession()
+        self.session = KeychainStore.loadSpotifySession()
     }
 
-    func completeSignIn(cookie: String) async {
-        let newSession = GoogleSession(cookie: cookie)
-        await InnerTubeClient.shared.setSession(newSession)
+    func completeSignIn(session newSession: SpotifySession) async {
+        await SpotifyClient.shared.setSession(newSession)
         self.session = newSession
         await syncAccountData()
+        await RecommendationEngine.shared.loadFeaturedTrendingIfNeeded(force: true)
     }
 
-    /// Refreshes Google avatar + account name and imports YouTube Music listening history & Liked Songs.
+    /// Refreshes Spotify profile (avatar + name + market) and imports Recently Played, Top Tracks & Liked Songs.
     func syncAccountData() async {
-        guard var active = session, active.hasAuthCookie else { return }
+        guard var active = session, active.hasValidAuth else { return }
         isSyncingAccount = true
         defer { isSyncingAccount = false }
 
-        async let infoTask = try? InnerTubeClient.shared.fetchAccountInfo()
-        async let historyTask = try? InnerTubeClient.shared.fetchAccountHistory()
-        async let likedTask = try? InnerTubeClient.shared.fetchLikedSongs()
+        async let profileTask = try? SpotifyClient.shared.fetchProfile()
+        async let recentTask = try? SpotifyClient.shared.fetchRecentlyPlayed(limit: 50)
+        async let topTask = try? SpotifyClient.shared.fetchTopTracks(timeRange: "short_term", limit: 30)
+        async let likedTask = try? SpotifyClient.shared.fetchLikedSongs(limit: 50)
 
-        if let info = await infoTask {
-            if let name = info.name, !name.isEmpty {
+        if let profile = await profileTask {
+            if let name = profile.name, !name.isEmpty {
                 active.accountName = name
             }
-            if let avatar = info.avatarURL {
+            if let avatar = profile.avatarURL {
                 active.accountAvatarURL = avatar
             }
-            await InnerTubeClient.shared.setSession(active)
+            if let market = profile.market, !market.isEmpty {
+                active.market = market
+            }
+            if let product = profile.product, !product.isEmpty {
+                active.product = product
+            }
+            await SpotifyClient.shared.setSession(active)
             self.session = active
         }
 
-        let remoteHistory = await historyTask ?? []
-        let remoteLiked = (await likedTask)?.tracks ?? []
+        let recentTracks = await recentTask ?? []
+        let topTracks = await topTask ?? []
+        let remoteLiked = await likedTask ?? []
+        let combinedHistory = RecommendationEngine.deduplicateTracks(recentTracks + topTracks)
 
         if !remoteLiked.isEmpty {
             AudioPlayerManager.shared.syncLikedTracks(remoteLiked)
         }
-        if !remoteHistory.isEmpty || !remoteLiked.isEmpty {
+        if !combinedHistory.isEmpty || !remoteLiked.isEmpty {
             ListeningHistoryStore.shared.importAccountHistory(
-                historyTracks: remoteHistory,
+                historyTracks: combinedHistory,
                 likedTracks: remoteLiked
             )
-            importedHistoryCount = remoteHistory.count
-            // Populate recommendations only if this launch has none yet; otherwise keep them stable until next reopen
+            importedHistoryCount = combinedHistory.count
+            // Rebuild recommendations when logging into Spotify so Spotify tracks & albums appear right away
             RecommendationEngine.shared.loadForAppLaunchIfNeeded(allowIfEmpty: true)
         }
         syncRevision += 1
     }
 
     func signOut() async {
-        await InnerTubeClient.shared.signOut()
+        await SpotifyClient.shared.signOut()
         self.session = nil
         self.importedHistoryCount = 0
         syncRevision += 1

@@ -11,7 +11,7 @@ struct SettingsView: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var searchText = ""
-    @State private var showGoogleLogin = false
+    @State private var showSpotifyLogin = false
 
     var body: some View {
         @Bindable var settings = settings
@@ -326,15 +326,16 @@ struct SettingsView: View {
                 }
 
                 // MARK: - Tài khoản & Tải xuống
-                if matches("tài khoản google đăng nhập tải xuống offline dung lượng") {
+                if matches("tài khoản spotify đăng nhập tải xuống offline dung lượng") {
                     Section("Tài khoản & Tải xuống") {
                         if sessionStore.isSignedIn {
                             HStack(spacing: 12) {
                                 ArtworkImage(url: sessionStore.session?.accountAvatarURL, size: 44, isCircle: true)
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text(sessionStore.session?.accountName ?? "Tài khoản Google")
+                                    Text(sessionStore.session?.accountName ?? "Tài khoản Spotify")
                                         .font(.headline)
-                                    Text(sessionStore.isSyncingAccount ? "Đang đồng bộ ảnh & lịch sử nghe..." : "Đã đồng bộ YouTube Music")
+                                    let tier = (sessionStore.session?.product?.capitalized).map { "Spotify \($0)" } ?? "Spotify"
+                                    Text(sessionStore.isSyncingAccount ? "Đang đồng bộ ảnh & lịch sử Spotify..." : "Đã đồng bộ \(tier)")
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
                                 }
@@ -356,10 +357,10 @@ struct SettingsView: View {
                             }
                         } else {
                             Button {
-                                showGoogleLogin = true
+                                showSpotifyLogin = true
                             } label: {
-                                Label("Đăng nhập bằng Google", systemImage: "person.crop.circle.badge.plus")
-                                    .foregroundStyle(settings.accentColor)
+                                Label("Đăng nhập bằng Spotify", systemImage: "waveform.circle.fill")
+                                    .foregroundStyle(Color(red: 0.114, green: 0.725, blue: 0.329))
                             }
                         }
 
@@ -390,10 +391,10 @@ struct SettingsView: View {
                         .fontWeight(.semibold)
                 }
             }
-            .sheet(isPresented: $showGoogleLogin) {
-                GoogleLoginView { cookie in
-                    showGoogleLogin = false
-                    Task { await sessionStore.completeSignIn(cookie: cookie) }
+            .sheet(isPresented: $showSpotifyLogin) {
+                SpotifyLoginView { spotifySession in
+                    showSpotifyLogin = false
+                    Task { await sessionStore.completeSignIn(session: spotifySession) }
                 }
             }
         }

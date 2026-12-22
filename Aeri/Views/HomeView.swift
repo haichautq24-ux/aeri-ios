@@ -51,10 +51,11 @@ struct HomeView: View {
                     }
                 }
 
-                // 1. Personalized sections & Top Trending Featured Playlists
+                // 1. Personalized sections, Spotify-recommended Albums & Top Trending Featured Playlists
                 if selectedParams == nil {
                     recentlyPlayedSection
                     featuredTrendingSection
+                    recommendedAlbumsSection
                     autoGenreMixesSection
                     ForEach(Array(recommendations.personalizedShelves.enumerated()), id: \.element.id) { idx, pShelf in
                         personalizedTrackSection(pShelf)
@@ -120,7 +121,41 @@ struct HomeView: View {
         }
         .onChange(of: sessionStore.syncRevision) { _, _ in
             recommendations.loadForAppLaunchIfNeeded(allowIfEmpty: true)
-            Task { await loadHome(params: selectedParams) }
+            Task {
+                await recommendations.loadFeaturedTrendingIfNeeded(force: true)
+                await loadHome(params: selectedParams, forceRefresh: true)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var recommendedAlbumsSection: some View {
+        let alreadyInShelves = shelves.contains { $0.id == "sp-recommended-albums" }
+        if !alreadyInShelves && !recommendations.recommendedAlbums.isEmpty {
+            VStack(alignment: .leading, spacing: 12) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Đĩa nhạc đề xuất từ Spotify")
+                        .font(.title3.bold())
+                        .foregroundStyle(.white)
+                    Text("Album & EP chọn lọc theo nghệ sĩ và gu nghe của bạn")
+                        .font(.caption)
+                        .foregroundStyle(.white.opacity(0.65))
+                }
+                .padding(.horizontal)
+
+                ScrollView(.horizontal, showsIndicators: false) {
+                    LazyHStack(alignment: .top, spacing: 14) {
+                        ForEach(Array(recommendations.recommendedAlbums.enumerated()), id: \.element.id) { idx, card in
+                            NavigationLink(value: card.target) {
+                                MediaCardTile(card: card, width: 146)
+                            }
+                            .buttonStyle(.plain)
+                            .aeriArrive(index: idx, rise: 14)
+                        }
+                    }
+                    .padding(.horizontal)
+                }
+            }
         }
     }
 
@@ -458,8 +493,8 @@ struct HomeView: View {
         }
     }
 
-    private func loadHome(params: String?) async {
-        if params == nil, shelves.isEmpty, let preloaded = startup.consumePreloadedHomeFeed() {
+    private func loadHome(params: String?, forceRefresh: Bool = false) async {
+        if !forceRefresh, params == nil, shelves.isEmpty, let preloaded = startup.consumePreloadedHomeFeed() {
             chips = preloaded.chips
             shelves = preloaded.shelves
             continuationToken = preloaded.continuation
@@ -469,7 +504,12 @@ struct HomeView: View {
         isLoading = true
         errorMessage = nil
         do {
-            let page = try await InnerTubeClient.shared.fetchHome(params: params)
+            let page: HomeFeed
+            if sessionStore.isSignedIn {
+                page = try await SpotifyClient.shared.fetchHome(params: params)
+            } else {
+                page = try await InnerTubeClient.shared.fetchHome(params: params)
+            }
             chips = page.chips
             shelves = page.shelves
             continuationToken = page.continuation

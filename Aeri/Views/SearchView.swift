@@ -37,6 +37,7 @@ struct SearchView: View {
     @Environment(AudioPlayerManager.self) private var player
     @Environment(SettingsStore.self) private var settings
     @Environment(SearchHistoryStore.self) private var searchHistory
+    @Environment(SessionStore.self) private var sessionStore
 
     @State private var query = ""
     @State private var selectedTab: FilterTab = .all
@@ -504,6 +505,19 @@ struct SearchView: View {
             guard !Task.isCancelled else { return }
 
             let capturedQuery = trimmed
+            if sessionStore.isSignedIn {
+                let spSugg = try? await SpotifyClient.shared.fetchSearchSuggestions(input: capturedQuery)
+                guard !Task.isCancelled else { return }
+                let songs = (spSugg?.songs ?? []).filter { !hideExplicit || !$0.isExplicit }
+                suggestions = SearchSuggestionsResult(
+                    queries: spSugg?.queries ?? [],
+                    directCards: Array((spSugg?.cards ?? []).prefix(6)),
+                    instantSongs: Array(songs.prefix(6))
+                )
+                isLoadingSuggestions = false
+                return
+            }
+
             async let suggPair = try? InnerTubeClient.shared.fetchSearchSuggestions(input: capturedQuery)
             async let quickSongs: [Track] = {
                 guard capturedQuery.count >= 2 else { return [] }
@@ -545,7 +559,11 @@ struct SearchView: View {
         isSearching = true
         errorMessage = nil
         do {
-            results = try await InnerTubeClient.shared.search(query: trimmed)
+            if sessionStore.isSignedIn {
+                results = try await SpotifyClient.shared.search(query: trimmed)
+            } else {
+                results = try await InnerTubeClient.shared.search(query: trimmed)
+            }
         } catch {
             errorMessage = error.localizedDescription
         }

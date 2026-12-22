@@ -485,9 +485,9 @@ final class AudioPlayerManager {
         }
         saveLikedTracks()
 
-        // Sync to YouTube Music in background when signed in without reverting local Liked Songs
-        if SessionStore.shared.isSignedIn {
-            try? await InnerTubeClient.shared.setLike(videoId: track.id, liked: willLike)
+        // Sync to Spotify Liked Songs in background when signed in without reverting local Liked Songs
+        if SessionStore.shared.isSignedIn, SpotifyClient.isSpotifyId(track.id) {
+            try? await SpotifyClient.shared.setTrackLiked(trackId: track.id, liked: willLike)
         }
     }
 
@@ -496,14 +496,13 @@ final class AudioPlayerManager {
         if willDislike {
             dislikedTrackIds.insert(track.id)
             likedTrackIds.remove(track.id)
+            likedTracks.removeAll { $0.id == track.id }
+            saveLikedTracks()
         } else {
             dislikedTrackIds.remove(track.id)
         }
-        do {
-            try await InnerTubeClient.shared.setDislike(videoId: track.id, disliked: willDislike)
-        } catch {
-            if willDislike { dislikedTrackIds.remove(track.id) } else { dislikedTrackIds.insert(track.id) }
-            playbackError = error.localizedDescription
+        if SessionStore.shared.isSignedIn, SpotifyClient.isSpotifyId(track.id), willDislike {
+            try? await SpotifyClient.shared.setTrackLiked(trackId: track.id, liked: false)
         }
     }
 
@@ -584,8 +583,15 @@ final class AudioPlayerManager {
                         self.loadLyrics(for: track, resolvedDurationSeconds: nil)
                     }
                 } else {
+                    let streamVideoId: String
+                    if SpotifyClient.isSpotifyId(track.id) {
+                        streamVideoId = try await SpotifyClient.shared.resolveAudioVideoId(for: track)
+                    } else {
+                        streamVideoId = track.id
+                    }
+                    if Task.isCancelled { return }
                     let source = try await InnerTubeClient.shared.resolvePlayableStream(
-                        videoId: track.id,
+                        videoId: streamVideoId,
                         quality: effectiveQuality
                     )
                     if Task.isCancelled { return }
@@ -709,12 +715,22 @@ final class AudioPlayerManager {
         let dominantGenres = RecommendationEngine.dominantGenres(for: contextTracks, limit: 2)
         let iteration = infiniteExpansionCount
 
-        let fetched = await InnerTubeClient.shared.fetchInfiniteContinuation(
-            seed: seed,
-            dominantGenres: dominantGenres,
-            iteration: iteration,
-            limit: 35
-        )
+        let fetched: (radio: [Track], related: [Track], genreTracks: [Track])
+        if SessionStore.shared.isSignedIn {
+            fetched = await SpotifyClient.shared.fetchInfiniteContinuation(
+                seed: seed,
+                dominantGenres: dominantGenres,
+                iteration: iteration,
+                limit: 35
+            )
+        } else {
+            fetched = await InnerTubeClient.shared.fetchInfiniteContinuation(
+                seed: seed,
+                dominantGenres: dominantGenres,
+                iteration: iteration,
+                limit: 35
+            )
+        }
         guard !Task.isCancelled else { return }
 
         let hideExplicit = SettingsStore.shared.hideExplicit
@@ -748,9 +764,15 @@ final class AudioPlayerManager {
         }
     }
 
-    /// Smart shuffle: interleave one similar radio song after every 3 queued tracks (matches Aeri).
+    /// Smart shuffle: interleave one similar Spotify/radio song after every 3 queued tracks.
     private func mixSmartShuffleRecommendations(seed: Track) async {
-        guard let radioTracks = try? await InnerTubeClient.shared.fetchRadio(videoId: seed.id, limit: 8) else { return }
+        let radioTracks: [Track]
+        if SessionStore.shared.isSignedIn {
+            radioTracks = await SpotifyClient.shared.fetchRecommendedTracks(seedTrack: seed, limit: 10)
+        } else {
+            radioTracks = (try? await InnerTubeClient.shared.fetchRadio(videoId: seed.id, limit: 8)) ?? []
+        }
+        guard !radioTracks.isEmpty else { return }
         let existingIds = Set(queue.map(\.id))
         let candidates = radioTracks.filter { !existingIds.contains($0.id) }
         guard !candidates.isEmpty else { return }

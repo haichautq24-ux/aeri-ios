@@ -11,6 +11,7 @@ final class RecommendationEngine {
     static let shared = RecommendationEngine()
 
     private(set) var autoPlaylists: [AutoPlaylist] = []
+    private(set) var recommendedAlbums: [MediaCard] = []
     private(set) var featuredTrendingPlaylists: [AutoPlaylist] = []
     private(set) var featuredTrendingTracks: [Track] = []
     private(set) var chartPlaylists: [MediaCard] = []
@@ -40,7 +41,12 @@ final class RecommendationEngine {
         defer { isLoadingTrending = false }
 
         let hideExplicit = SettingsStore.shared.hideExplicit
-        let bundle = await InnerTubeClient.shared.fetchFeaturedTrendingBundle()
+        let bundle: FeaturedTrendingBundle
+        if SessionStore.shared.isSignedIn {
+            bundle = await SpotifyClient.shared.fetchFeaturedTrendingBundle()
+        } else {
+            bundle = await InnerTubeClient.shared.fetchFeaturedTrendingBundle()
+        }
         let filteredPlaylists = bundle.featuredPlaylists.map { mix in
             let tracks = hideExplicit ? mix.tracks.filter { !$0.isExplicit } : mix.tracks
             return AutoPlaylist(
@@ -90,6 +96,7 @@ final class RecommendationEngine {
     func clearRecommendations() {
         buildTask?.cancel()
         autoPlaylists = []
+        recommendedAlbums = []
         personalizedShelves = []
         hasGeneratedForCurrentLaunch = false
     }
@@ -97,6 +104,7 @@ final class RecommendationEngine {
     private func buildRecommendations() async {
         let history = ListeningHistoryStore.shared
         let hideExplicit = SettingsStore.shared.hideExplicit
+        let useSpotify = SessionStore.shared.isSignedIn
         let recent = history.recentTracks(limit: 12)
         let topTracks = history.topTracks(limit: 10)
         let topArtists = history.topArtists(limit: 3)
@@ -108,14 +116,25 @@ final class RecommendationEngine {
 
         let filterTrack: (Track) -> Bool = { !hideExplicit || !$0.isExplicit }
 
-        // 1. Fetch radio seeds in parallel for latest + top tracks (expanded limits for richer recommendations)
+        // 0. Fetch Spotify-recommended Albums in parallel when signed into Spotify
+        let albumsTask: Task<[MediaCard], Never> = Task {
+            guard useSpotify else { return [] }
+            return await SpotifyClient.shared.fetchRecommendedAlbums(limit: 18)
+        }
+
+        // 1. Fetch radio/recommendation seeds in parallel for latest + top tracks (Spotify-first)
         let radioSeeds = Self.deduplicateTracks(Array(recent.prefix(3)) + Array(topTracks.prefix(5))).prefix(6)
         var radioByVideoId: [String: [Track]] = [:]
 
         await withTaskGroup(of: (String, [Track]).self) { group in
             for seed in radioSeeds {
                 group.addTask {
-                    let tracks = (try? await InnerTubeClient.shared.fetchRadio(videoId: seed.id, limit: 35)) ?? []
+                    let tracks: [Track]
+                    if useSpotify {
+                        tracks = await SpotifyClient.shared.fetchRecommendedTracks(seedTrack: seed, limit: 35)
+                    } else {
+                        tracks = (try? await InnerTubeClient.shared.fetchRadio(videoId: seed.id, limit: 35)) ?? []
+                    }
                     return (seed.id, tracks)
                 }
             }
@@ -125,7 +144,7 @@ final class RecommendationEngine {
         }
         if Task.isCancelled { return }
 
-        // 2. Fetch distinct genre pools in parallel (radio + 2 diverse genre searches per genre for 30-40 tracks each)
+        // 2. Fetch distinct genre pools in parallel (Spotify recommendations + diverse genre searches)
         let targetGenres: [(genre: MusicGenre, seeds: [Track])] = topGenres.prefix(5).map { ($0.genre, $0.seeds) }
         var genrePool: [MusicGenre: [Track]] = [:]
 
@@ -136,13 +155,29 @@ final class RecommendationEngine {
                     let chosenSeed = item.seeds.indices.contains(idx % max(item.seeds.count, 1))
                         ? item.seeds[idx % item.seeds.count]
                         : item.seeds.first
-                    if let seed = chosenSeed,
-                       let radio = try? await InnerTubeClient.shared.fetchRadio(videoId: seed.id, limit: 30) {
-                        collected.append(contentsOf: radio)
-                    }
-                    for query in item.genre.infiniteQueries.prefix(2) {
-                        if let searched = try? await InnerTubeClient.shared.searchSongsOnly(query: query) {
-                            collected.append(contentsOf: searched)
+                    if useSpotify {
+                        if let seed = chosenSeed {
+                            let rec = await SpotifyClient.shared.fetchRecommendedTracks(
+                                seedTrack: seed,
+                                genres: Array(item.genre.infiniteQueries.prefix(2)),
+                                limit: 30
+                            )
+                            collected.append(contentsOf: rec)
+                        }
+                        for query in item.genre.infiniteQueries.prefix(2) {
+                            if let searched = try? await SpotifyClient.shared.searchSongsOnly(query: query, limit: 20) {
+                                collected.append(contentsOf: searched)
+                            }
+                        }
+                    } else {
+                        if let seed = chosenSeed,
+                           let radio = try? await InnerTubeClient.shared.fetchRadio(videoId: seed.id, limit: 30) {
+                            collected.append(contentsOf: radio)
+                        }
+                        for query in item.genre.infiniteQueries.prefix(2) {
+                            if let searched = try? await InnerTubeClient.shared.searchSongsOnly(query: query) {
+                                collected.append(contentsOf: searched)
+                            }
                         }
                     }
                     return (item.genre, collected)
@@ -152,7 +187,9 @@ final class RecommendationEngine {
                 genrePool[genre] = tracks.filter(filterTrack)
             }
         }
+        let fetchedAlbums = await albumsTask.value
         if Task.isCancelled { return }
+        recommendedAlbums = fetchedAlbums
 
         // 3. Prepare candidate playlists and allocate strictly non-overlapping tracks across them
         var candidates: [PlaylistCandidate] = []
