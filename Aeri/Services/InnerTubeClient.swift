@@ -916,7 +916,9 @@ actor InnerTubeClient {
         if expandedSongs.count < 50 && !base.name.isEmpty && base.name != "Artist" {
             async let primarySearch = (try? await searchSongsOnly(query: base.name)) ?? []
             async let secondarySearch = (try? await searchSongsOnly(query: "\(base.name) top songs hits")) ?? []
-            let searched = RecommendationEngine.deduplicateTracks(await primarySearch + await secondarySearch)
+            let firstHits = await primarySearch
+            let secondHits = await secondarySearch
+            let searched = RecommendationEngine.deduplicateTracks(firstHits + secondHits)
             let normArtist = base.name.lowercased()
             let exactArtist = searched.filter { $0.artistLine.lowercased().contains(normArtist) }
             let others = searched.filter { !$0.artistLine.lowercased().contains(normArtist) }
