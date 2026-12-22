@@ -410,4 +410,92 @@ final class CoreParserTests: XCTestCase {
         )
         XCTAssertFalse(fallbackBatch.isEmpty, "Infinite autoplay must never stall")
     }
+
+    func testMusixmatchRichSyncSubtitlePriorityAndLRCOffset() {
+        // 1. Musixmatch RichSync word-level parsing
+        let richBody = """
+        [{"ts":1.0,"te":3.5,"x":"Ai là người","l":[{"c":"Ai","o":0.0},{"c":" ","o":0.4},{"c":"là","o":0.5},{"c":" ","o":1.0},{"c":"người","o":1.1}]}]
+        """
+        let mxmMacro: [String: Any] = [
+            "message": [
+                "body": [
+                    "macro_calls": [
+                        "track.richsync.get": [
+                            "message": [
+                                "body": [
+                                    "richsync": ["richsync_body": richBody]
+                                ]
+                            ]
+                        ]
+                    ]
+                ]
+            ]
+        ]
+        let mxmParsed = LyricsService.parseMusixmatchMacro(mxmMacro, targetDurationSeconds: 240)
+        XCTAssertEqual(mxmParsed?.providerName, "Musixmatch")
+        XCTAssertEqual(mxmParsed?.syncKind, .word)
+        XCTAssertEqual(mxmParsed?.lines.first?.words.count, 3)
+
+        // 2. Priority check: Musixmatch synced beats other providers
+        let lrclibLine = LyricsResult(providerName: "LRCLib", syncKind: .line, lines: [LyricLine(startMs: 1000, durationMs: 2000, text: "Test")])
+        let mxmLine = LyricsResult(providerName: "Musixmatch", syncKind: .line, lines: [LyricLine(startMs: 1000, durationMs: 2000, text: "Test")])
+        XCTAssertGreaterThan(LyricsService.priorityScore(mxmLine), LyricsService.priorityScore(lrclibLine))
+
+        // 3. LRC [offset:] metadata tag shifts timestamps properly
+        let lrcWithOffset = """
+        [offset:500]
+        [00:02.00]Câu đầu tiên
+        [00:05.00]Câu thứ hai
+        """
+        let offsetParsed = LyricsService.parseLRC(lrcWithOffset, providerName: "LRCLib")
+        XCTAssertEqual(offsetParsed?.lines.first?.startMs, 1500)
+        XCTAssertEqual(offsetParsed?.lines.last?.startMs, 4500)
+
+        // 4. LRCLib rejects wildly mismatched MV duration (>12s off) when studio version exists
+        let hits: [[String: Any]] = [
+            ["trackName": "Ai Là Người Thương Em", "artistName": "Quân A.P", "duration": 310.0, "syncedLyrics": "[00:30.00]MV version"],
+            ["trackName": "Ai La Nguoi Thuong Em", "artistName": "Quan A.P", "duration": 275.0, "syncedLyrics": "[00:02.00]Studio version"]
+        ]
+        let picked = LyricsService.pickBestLRCLibHit(
+            from: hits,
+            expectedTitle: "Ai Là Người Thương Em?",
+            expectedArtist: "Quân A.P",
+            targetDuration: 274.0
+        )
+        XCTAssertEqual(picked?.lines.first?.text, "Studio version")
+    }
+
+    func testExtractArtistSongsEndpoint() {
+        let sampleArtist: [String: Any] = [
+            "contents": [
+                "singleColumnBrowseResultsRenderer": [
+                    "tabs": [
+                        [
+                            "tabRenderer": [
+                                "content": [
+                                    "sectionListRenderer": [
+                                        "contents": [
+                                            [
+                                                "musicShelfRenderer": [
+                                                    "bottomEndpoint": [
+                                                        "browseEndpoint": [
+                                                            "browseId": "VLOLAK5uy_top50",
+                                                            "params": "ggMCCAI%3D"
+                                                        ]
+                                                    ]
+                                                ]
+                                            ]
+                                        ]
+                                    ]
+                                ]
+                            ]
+                        ]
+                    ]
+                ]
+            ]
+        ]
+        let endpoint = InnerTubeClient.extractArtistSongsEndpoint(from: sampleArtist)
+        XCTAssertEqual(endpoint?.browseId, "VLOLAK5uy_top50")
+        XCTAssertEqual(endpoint?.params, "ggMCCAI%3D")
+    }
 }

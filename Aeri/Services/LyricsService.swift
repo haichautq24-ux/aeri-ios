@@ -1,60 +1,121 @@
 import Foundation
 
-/// Ports `ytm-rs/src/lyrics.rs`: fetches word/line synced lyrics from Better Lyrics proxy,
-/// Unison, LRCLib, and YouTube Music's own plain lyrics tab.
+/// Fetches word/line synced lyrics with Musixmatch prioritized first, falling back to
+/// Better Lyrics proxy (`lyrics.aerimusic.app`), Unison, LRCLib, and YouTube Music plain lyrics.
 actor LyricsService {
     static let shared = LyricsService()
+
+    private static let musixmatchBaseURL = "https://apic-desktop.musixmatch.com/ws/1.1"
+    private static let musixmatchAppId = "web-desktop-app-v1.0"
+    private static let musixmatchUA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
     private static let lyricsProxyURL = "https://lyrics.aerimusic.app/v2/lyrics"
     private static let unisonURL = "https://unison.betterlyrics.org/lyrics"
     private static let lrclibSearchURL = "https://lrclib.net/api/search"
     // Exact User-Agent expected by `lyrics.aerimusic.app` (matches `ytm-rs/src/lyrics.rs:965`)
     private static let proxyUserAgent = "ytm-rs/0.5.0 (+https://github.com/grapedjuice/ytm-rs)"
-    private static let lrclibUserAgent = "Aeri/0.5.0 (https://github.com/grapedjuice/ytm-rs)"
+    private static let lrclibUserAgent = "Vybe/1.0 (https://github.com/grapedjuice/ytm-rs)"
 
     private let http: URLSession
+    private let mxmHTTP: URLSession
     private var cache: [String: LyricsResult] = [:]
+    private var musixmatchToken: String?
+    private var musixmatchTokenFetchedAt: Date = .distantPast
 
     init(http: URLSession? = nil) {
         if let http {
             self.http = http
+            self.mxmHTTP = http
         } else {
             let cfg = URLSessionConfiguration.default
             cfg.timeoutIntervalForRequest = 12
             self.http = URLSession(configuration: cfg)
+
+            // Musixmatch binds anonymous tokens to session cookies (`AWSELB` / `x-mxm-user-id`)
+            let mxmCfg = URLSessionConfiguration.ephemeral
+            mxmCfg.timeoutIntervalForRequest = 10
+            mxmCfg.httpShouldSetCookies = true
+            mxmCfg.httpCookieAcceptPolicy = .always
+            self.mxmHTTP = URLSession(configuration: mxmCfg)
         }
     }
 
-    func fetchLyrics(for track: Track) async -> LyricsResult? {
-        if let cached = cache[track.id] {
+    func fetchLyrics(for track: Track, resolvedDurationSeconds: Int? = nil) async -> LyricsResult? {
+        let effectiveDuration = resolvedDurationSeconds ?? track.durationSeconds ?? 0
+        let cacheKey = "\(track.id)-\(effectiveDuration)"
+        if let cached = cache[cacheKey] {
             return cached
         }
 
         let cleanTitle = Self.cleanedTitle(track.title)
         let primaryArtist = track.artists.first?.name ?? track.artistLine
 
-        async let proxyResult = fetchFromBetterLyricsProxy(track: track, title: track.title, artist: primaryArtist)
-        async let unisonResult = fetchFromUnison(track: track, title: track.title, artist: primaryArtist)
-        async let lrclibResult = fetchFromLRCLib(track: track, title: cleanTitle, artist: primaryArtist)
+        // 1. Prioritize Musixmatch first (synced RichSync or Subtitle). Only fall back to other
+        // providers if Musixmatch has no synced lyrics for this track.
+        let mxmResult = await fetchFromMusixmatch(
+            track: track,
+            title: cleanTitle,
+            artist: primaryArtist,
+            durationSeconds: effectiveDuration
+        )
+        if let mxm = mxmResult, mxm.syncKind != .unsynced {
+            cache[cacheKey] = mxm
+            return mxm
+        }
+
+        // 2. Musixmatch did not have synced lyrics -> query fallback providers in parallel
+        async let proxyResult = fetchFromBetterLyricsProxy(
+            track: track,
+            title: track.title,
+            artist: primaryArtist,
+            durationSeconds: effectiveDuration
+        )
+        async let unisonResult = fetchFromUnison(
+            track: track,
+            title: track.title,
+            artist: primaryArtist,
+            durationSeconds: effectiveDuration
+        )
+        async let lrclibResult = fetchFromLRCLib(
+            track: track,
+            title: cleanTitle,
+            artist: primaryArtist,
+            durationSeconds: effectiveDuration
+        )
         async let ytPlain = try? InnerTubeClient.shared.fetchYouTubePlainLyrics(videoId: track.id)
 
-        let candidates: [LyricsResult] = [
+        var candidates: [LyricsResult] = [
             await proxyResult,
             await unisonResult,
-            await lrclibResult,
-            (await ytPlain).flatMap { Self.parsePlain($0, providerName: "YouTube Music") }
+            await lrclibResult
         ].compactMap { $0 }
 
-        // Prefer word-synced > line-synced > unsynced
+        if let mxmPlain = mxmResult {
+            candidates.append(mxmPlain)
+        }
+        if let plain = await ytPlain, let parsed = Self.parsePlain(plain, providerName: "YouTube Music") {
+            candidates.append(parsed)
+        }
+
         let ranked = candidates.sorted { lhs, rhs in
-            Self.rank(lhs.syncKind) > Self.rank(rhs.syncKind)
+            Self.priorityScore(lhs) > Self.priorityScore(rhs)
         }
 
         if let best = ranked.first {
-            cache[track.id] = best
+            cache[cacheKey] = best
             return best
         }
         return nil
+    }
+
+    /// Priority score: Musixmatch synced > other word-synced > other line-synced > Musixmatch plain > other plain.
+    static func priorityScore(_ result: LyricsResult) -> Int {
+        let isMXM = result.providerName.lowercased().contains("musixmatch")
+        switch result.syncKind {
+        case .word: return isMXM ? 100 : 80
+        case .line: return isMXM ? 90 : 60
+        case .unsynced: return isMXM ? 30 : 20
+        }
     }
 
     private static func rank(_ kind: LyricsSyncKind) -> Int {
@@ -65,9 +126,311 @@ actor LyricsService {
         }
     }
 
+    // MARK: - Musixmatch (Priority #1 Source)
+
+    private func obtainMusixmatchToken(forceRefresh: Bool = false) async -> String? {
+        if !forceRefresh,
+           let token = musixmatchToken,
+           !token.isEmpty,
+           Date().timeIntervalSince(musixmatchTokenFetchedAt) < 600 {
+            return token
+        }
+
+        var comps = URLComponents(string: "\(Self.musixmatchBaseURL)/token.get")
+        comps?.queryItems = [
+            URLQueryItem(name: "app_id", value: Self.musixmatchAppId),
+            URLQueryItem(name: "t", value: "\(Int(Date().timeIntervalSince1970))")
+        ]
+        guard let url = comps?.url else { return nil }
+
+        var req = URLRequest(url: url)
+        req.setValue(Self.musixmatchUA, forHTTPHeaderField: "User-Agent")
+        req.setValue("https://www.musixmatch.com", forHTTPHeaderField: "Origin")
+        req.setValue("https://www.musixmatch.com/", forHTTPHeaderField: "Referer")
+
+        guard let (data, resp) = try? await mxmHTTP.data(for: req),
+              let status = (resp as? HTTPURLResponse)?.statusCode, (200..<300).contains(status),
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let message = root["message"] as? [String: Any],
+              let body = message["body"] as? [String: Any],
+              let token = body["user_token"] as? String,
+              !token.isEmpty,
+              !token.lowercased().contains("upgradeonly") else {
+            return nil
+        }
+
+        musixmatchToken = token
+        musixmatchTokenFetchedAt = Date()
+        return token
+    }
+
+    private func fetchFromMusixmatch(
+        track: Track,
+        title: String,
+        artist: String,
+        durationSeconds: Int
+    ) async -> LyricsResult? {
+        guard !title.isEmpty else { return nil }
+        let validArtist = Self.isValidArtist(artist) ? artist : ""
+
+        guard let token = await obtainMusixmatchToken() else { return nil }
+
+        // Attempt 1: strict duration match (±4s) so studio vs MV versions match exact timestamps
+        if let result = await queryMusixmatchMacro(
+            token: token,
+            title: title,
+            artist: validArtist,
+            durationSeconds: durationSeconds,
+            maxDeviation: 4,
+            allowRetryWithFreshToken: true
+        ), result.syncKind != .unsynced {
+            return result
+        }
+
+        // Attempt 2: stripped punctuation & relaxed ±8s deviation for Vietnamese titles with `?`, `–`, etc.
+        let stripped = Self.stripSearchPunctuation(title)
+        if stripped != title || durationSeconds > 0 {
+            if let fallback = await queryMusixmatchMacro(
+                token: musixmatchToken ?? token,
+                title: stripped,
+                artist: validArtist,
+                durationSeconds: durationSeconds,
+                maxDeviation: 8,
+                allowRetryWithFreshToken: false
+            ) {
+                return fallback
+            }
+        }
+        return nil
+    }
+
+    private func queryMusixmatchMacro(
+        token: String,
+        title: String,
+        artist: String,
+        durationSeconds: Int,
+        maxDeviation: Int,
+        allowRetryWithFreshToken: Bool
+    ) async -> LyricsResult? {
+        var comps = URLComponents(string: "\(Self.musixmatchBaseURL)/macro.subtitles.get")
+        var items = [
+            URLQueryItem(name: "format", value: "json"),
+            URLQueryItem(name: "namespace", value: "lyrics_richsynched"),
+            URLQueryItem(name: "subtitle_format", value: "mxm"),
+            URLQueryItem(name: "app_id", value: Self.musixmatchAppId),
+            URLQueryItem(name: "usertoken", value: token),
+            URLQueryItem(name: "q_track", value: title)
+        ]
+        if !artist.isEmpty {
+            items.append(URLQueryItem(name: "q_artist", value: artist))
+        }
+        if durationSeconds > 0 {
+            items.append(URLQueryItem(name: "f_subtitle_length", value: "\(durationSeconds)"))
+            items.append(URLQueryItem(name: "f_subtitle_length_max_deviation", value: "\(maxDeviation)"))
+        }
+        comps?.queryItems = items
+        guard let url = comps?.url else { return nil }
+
+        var req = URLRequest(url: url)
+        req.setValue(Self.musixmatchUA, forHTTPHeaderField: "User-Agent")
+        req.setValue("https://www.musixmatch.com", forHTTPHeaderField: "Origin")
+        req.setValue("https://www.musixmatch.com/", forHTTPHeaderField: "Referer")
+
+        guard let (data, resp) = try? await mxmHTTP.data(for: req),
+              let status = (resp as? HTTPURLResponse)?.statusCode, (200..<300).contains(status),
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let message = root["message"] as? [String: Any] else {
+            return nil
+        }
+
+        let headerCode = (message["header"] as? [String: Any])?["status_code"] as? Int ?? 200
+        if headerCode == 401 && allowRetryWithFreshToken {
+            if let fresh = await obtainMusixmatchToken(forceRefresh: true) {
+                return await queryMusixmatchMacro(
+                    token: fresh,
+                    title: title,
+                    artist: artist,
+                    durationSeconds: durationSeconds,
+                    maxDeviation: maxDeviation,
+                    allowRetryWithFreshToken: false
+                )
+            }
+            return nil
+        }
+
+        return Self.parseMusixmatchMacro(root, targetDurationSeconds: Double(durationSeconds))
+    }
+
+    /// Parses Musixmatch `macro.subtitles.get` JSON response (RichSync word-level > Subtitle line-level > Plain lyrics).
+    static func parseMusixmatchMacro(_ root: [String: Any], targetDurationSeconds: Double = 0) -> LyricsResult? {
+        guard let message = root["message"] as? [String: Any],
+              let body = message["body"] as? [String: Any],
+              let calls = body["macro_calls"] as? [String: Any] else {
+            return nil
+        }
+
+        // Reject decoy/mismatched track durations > 12 s away when target duration is known
+        if targetDurationSeconds > 0,
+           let matcherCall = calls["matcher.track.get"] as? [String: Any],
+           let matcherMsg = matcherCall["message"] as? [String: Any],
+           let matcherBody = matcherMsg["body"] as? [String: Any],
+           let trackObj = matcherBody["track"] as? [String: Any],
+           let trackLen = (trackObj["track_length"] as? NSNumber)?.doubleValue,
+           trackLen > 0,
+           abs(trackLen - targetDurationSeconds) > 12.0 {
+            return nil
+        }
+
+        // 1. Word-level RichSync (`track.richsync.get`)
+        if let richCall = calls["track.richsync.get"] as? [String: Any],
+           let richMsg = richCall["message"] as? [String: Any],
+           let richBody = richMsg["body"] as? [String: Any],
+           let richObj = richBody["richsync"] as? [String: Any],
+           let richJsonStr = richObj["richsync_body"] as? String,
+           !richJsonStr.isEmpty,
+           let parsed = parseMusixmatchRichSync(richJsonStr) {
+            return parsed
+        }
+
+        // 2. Line-level Subtitles (`track.subtitles.get`)
+        if let subCall = calls["track.subtitles.get"] as? [String: Any],
+           let subMsg = subCall["message"] as? [String: Any],
+           let subBody = subMsg["body"] as? [String: Any],
+           let subList = subBody["subtitle_list"] as? [[String: Any]],
+           let firstSub = subList.first?["subtitle"] as? [String: Any],
+           let subBodyStr = firstSub["subtitle_body"] as? String,
+           !subBodyStr.isEmpty {
+            if targetDurationSeconds > 0,
+               let subLen = (firstSub["subtitle_length"] as? NSNumber)?.doubleValue,
+               subLen > 0,
+               abs(subLen - targetDurationSeconds) > 12.0 {
+                // Skip mismatched-length subtitle so fallback provider can find exact version
+            } else if let parsed = parseMusixmatchSubtitle(subBodyStr) {
+                return parsed
+            }
+        }
+
+        // 3. Plain lyrics fallback (`track.lyrics.get`)
+        if let lyricsCall = calls["track.lyrics.get"] as? [String: Any],
+           let lyricsMsg = lyricsCall["message"] as? [String: Any],
+           let lyricsBody = lyricsMsg["body"] as? [String: Any],
+           let lyricsObj = lyricsBody["lyrics"] as? [String: Any],
+           let rawText = lyricsObj["lyrics_body"] as? String,
+           !rawText.isEmpty {
+            let cleaned = rawText
+                .components(separatedBy: "*******")
+                .first?
+                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if let parsed = parsePlain(cleaned, providerName: "Musixmatch") {
+                return parsed
+            }
+        }
+
+        return nil
+    }
+
+    /// Parses Musixmatch `richsync_body` JSON array (`[{ts, te, x, l: [{c, o}]}]`) into word-synced lines.
+    static func parseMusixmatchRichSync(_ jsonString: String) -> LyricsResult? {
+        guard let data = jsonString.data(using: .utf8),
+              let items = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
+            return nil
+        }
+
+        var lines: [LyricLine] = []
+        for item in items {
+            guard let ts = (item["ts"] as? NSNumber)?.doubleValue else { continue }
+            let te = (item["te"] as? NSNumber)?.doubleValue ?? (ts + 3.0)
+            let lineText = (item["x"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !lineText.isEmpty else { continue }
+
+            let lineStartMs = max(0, Int((ts * 1000.0).rounded()))
+            let lineEndMs = max(lineStartMs + 300, Int((te * 1000.0).rounded()))
+            let lineDurMs = lineEndMs - lineStartMs
+
+            var words: [LyricWord] = []
+            if let segs = item["l"] as? [[String: Any]], !segs.isEmpty {
+                // Group contiguous non-space chunks + trailing space into clean word spans
+                for (i, seg) in segs.enumerated() {
+                    let chunk = seg["c"] as? String ?? ""
+                    guard !chunk.isEmpty else { continue }
+                    let offsetSec = (seg["o"] as? NSNumber)?.doubleValue ?? 0
+                    let wordStartMs = max(lineStartMs, Int(((ts + offsetSec) * 1000.0).rounded()))
+                    let nextStartMs: Int
+                    if i + 1 < segs.count, let nextOff = (segs[i + 1]["o"] as? NSNumber)?.doubleValue {
+                        nextStartMs = Int(((ts + nextOff) * 1000.0).rounded())
+                    } else {
+                        nextStartMs = lineEndMs
+                    }
+                    let wordDurMs = max(80, nextStartMs - wordStartMs)
+                    if chunk == " ", let last = words.last {
+                        words[words.count - 1] = LyricWord(
+                            id: last.id,
+                            startMs: last.startMs,
+                            durationMs: last.durationMs,
+                            text: last.text + " ",
+                            isBackground: last.isBackground
+                        )
+                    } else {
+                        words.append(LyricWord(startMs: wordStartMs, durationMs: wordDurMs, text: chunk))
+                    }
+                }
+            }
+
+            let finalWords = words.isEmpty
+                ? synthesizeWordTimings(for: LyricLine(startMs: lineStartMs, durationMs: lineDurMs, text: lineText))
+                : words
+            lines.append(LyricLine(startMs: lineStartMs, durationMs: lineDurMs, text: lineText, words: finalWords))
+        }
+
+        guard !lines.isEmpty else { return nil }
+        return LyricsResult(
+            providerName: "Musixmatch",
+            syncKind: .word,
+            lines: insertInstrumentalBreaks(into: lines)
+        )
+    }
+
+    /// Parses Musixmatch `subtitle_body` (either `mxm` JSON array or standard LRC text).
+    static func parseMusixmatchSubtitle(_ body: String) -> LyricsResult? {
+        let trimmed = body.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.hasPrefix("["),
+           let data = trimmed.data(using: .utf8),
+           let items = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] {
+            var rawEntries: [(ms: Int, text: String)] = []
+            for item in items {
+                guard let text = (item["text"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      let timeDict = item["time"] as? [String: Any],
+                      let totalSec = (timeDict["total"] as? NSNumber)?.doubleValue else { continue }
+                rawEntries.append((ms: max(0, Int((totalSec * 1000.0).rounded())), text: text))
+            }
+            let nonEmpty = rawEntries.filter { !$0.text.isEmpty }.sorted { $0.ms < $1.ms }
+            guard !nonEmpty.isEmpty else { return nil }
+
+            var lines: [LyricLine] = []
+            for (idx, entry) in nonEmpty.enumerated() {
+                let nextStart = idx + 1 < nonEmpty.count ? nonEmpty[idx + 1].ms : entry.ms + 4500
+                let dur = max(400, nextStart - entry.ms)
+                let base = LyricLine(startMs: entry.ms, durationMs: dur, text: entry.text)
+                let words = synthesizeWordTimings(for: base)
+                lines.append(LyricLine(startMs: entry.ms, durationMs: dur, text: entry.text, words: words))
+            }
+            return LyricsResult(
+                providerName: "Musixmatch",
+                syncKind: .line,
+                lines: insertInstrumentalBreaks(into: lines)
+            )
+        }
+        return parseLRC(trimmed, providerName: "Musixmatch")
+    }
+
     // MARK: - Better Lyrics Proxy (SSE — mirrors `ytm-rs/src/lyrics.rs:from_stream`)
 
-    private func fetchFromBetterLyricsProxy(track: Track, title: String, artist: String) async -> LyricsResult? {
+    private func fetchFromBetterLyricsProxy(
+        track: Track,
+        title: String,
+        artist: String,
+        durationSeconds: Int
+    ) async -> LyricsResult? {
         guard let url = URL(string: Self.lyricsProxyURL) else { return nil }
         var formItems: [(String, String)] = [
             ("videoId", track.id)
@@ -75,11 +438,11 @@ actor LyricsService {
         if !title.isEmpty {
             formItems.append(("song", title))
         }
-        if !artist.isEmpty && artist != "Nghệ sĩ không rõ" && artist != "Unknown Artist" {
+        if Self.isValidArtist(artist) {
             formItems.append(("artist", artist))
         }
-        if let dur = track.durationSeconds, dur > 0 {
-            formItems.append(("duration", "\(dur)"))
+        if durationSeconds > 0 {
+            formItems.append(("duration", "\(durationSeconds)"))
         }
         if let album = track.albumTitle, !album.isEmpty {
             formItems.append(("album", album))
@@ -98,7 +461,7 @@ actor LyricsService {
             return nil
         }
 
-        return Self.parseBetterLyricsSSE(body, fallbackDurationMs: (track.durationSeconds ?? 0) * 1000)
+        return Self.parseBetterLyricsSSE(body, fallbackDurationMs: durationSeconds * 1000)
     }
 
     static func parseBetterLyricsSSE(_ body: String, fallbackDurationMs: Int = 0) -> LyricsResult? {
@@ -193,13 +556,18 @@ actor LyricsService {
 
     // MARK: - Unison (`ytm-rs/src/lyrics.rs:from_unison`)
 
-    private func fetchFromUnison(track: Track, title: String, artist: String) async -> LyricsResult? {
+    private func fetchFromUnison(
+        track: Track,
+        title: String,
+        artist: String,
+        durationSeconds: Int
+    ) async -> LyricsResult? {
         var comps = URLComponents(string: Self.unisonURL)
         var items = [
             URLQueryItem(name: "v", value: track.id),
             URLQueryItem(name: "song", value: title),
             URLQueryItem(name: "artist", value: artist),
-            URLQueryItem(name: "duration", value: "\(track.durationSeconds ?? 0)")
+            URLQueryItem(name: "duration", value: "\(durationSeconds)")
         ]
         if let album = track.albumTitle, !album.isEmpty {
             items.append(URLQueryItem(name: "album", value: album))
@@ -216,7 +584,7 @@ actor LyricsService {
             return nil
         }
 
-        return Self.parseUnisonData(payload, fallbackDurationMs: (track.durationSeconds ?? 0) * 1000)
+        return Self.parseUnisonData(payload, fallbackDurationMs: durationSeconds * 1000)
     }
 
     static func parseUnisonData(_ payload: [String: Any], fallbackDurationMs: Int = 0) -> LyricsResult? {
@@ -245,29 +613,42 @@ actor LyricsService {
         return nil
     }
 
-    // MARK: - LRCLib (with Vietnamese punctuation-normalized + free-text fallback)
+    // MARK: - LRCLib (Duration-Strict + Vietnamese Diacritic-Aware Matching)
 
-    private func fetchFromLRCLib(track: Track, title: String, artist: String) async -> LyricsResult? {
+    private func fetchFromLRCLib(
+        track: Track,
+        title: String,
+        artist: String,
+        durationSeconds: Int
+    ) async -> LyricsResult? {
         guard !title.isEmpty else { return nil }
-        let validArtist = (!artist.isEmpty && artist != "Nghệ sĩ không rõ" && artist != "Unknown Artist") ? artist : ""
+        let validArtist = Self.isValidArtist(artist) ? artist : ""
 
-        // Attempt 1: exact track_name + artist_name
         let primaryHits = await queryLRCLib(items: [
             URLQueryItem(name: "track_name", value: title)
         ] + (validArtist.isEmpty ? [] : [URLQueryItem(name: "artist_name", value: validArtist)]))
 
-        if let best = Self.pickBestLRCLibHit(from: primaryHits, targetDuration: Double(track.durationSeconds ?? 0)),
-           best.syncKind != .unsynced {
+        if let best = Self.pickBestLRCLibHit(
+            from: primaryHits,
+            expectedTitle: title,
+            expectedArtist: validArtist,
+            targetDuration: Double(durationSeconds)
+        ), best.syncKind != .unsynced {
             return best
         }
 
-        // Attempt 2: punctuation-stripped title + free-text `q=` fallback (fixes e.g. "Ai Là Người Thương Em?")
+        // Punctuation-stripped + free-text fallback for Vietnamese titles (e.g. "Ai Là Người Thương Em?")
         let strippedTitle = Self.stripSearchPunctuation(title)
         let qValue = validArtist.isEmpty ? strippedTitle : "\(strippedTitle) \(validArtist)"
         let fallbackHits = await queryLRCLib(items: [URLQueryItem(name: "q", value: qValue)])
 
         let combinedHits = primaryHits + fallbackHits
-        return Self.pickBestLRCLibHit(from: combinedHits, targetDuration: Double(track.durationSeconds ?? 0))
+        return Self.pickBestLRCLibHit(
+            from: combinedHits,
+            expectedTitle: title,
+            expectedArtist: validArtist,
+            targetDuration: Double(durationSeconds)
+        )
     }
 
     private func queryLRCLib(items: [URLQueryItem]) async -> [[String: Any]] {
@@ -285,31 +666,62 @@ actor LyricsService {
         return hits
     }
 
-    private static func pickBestLRCLibHit(from hits: [[String: Any]], targetDuration: Double) -> LyricsResult? {
+    /// Scores LRCLib candidates by tight duration match + Vietnamese title/artist alignment so studio
+    /// tracks never pick mismatched MV/remix LRC timestamps.
+    static func pickBestLRCLibHit(
+        from hits: [[String: Any]],
+        expectedTitle: String,
+        expectedArtist: String,
+        targetDuration: Double
+    ) -> LyricsResult? {
         guard !hits.isEmpty else { return nil }
         let usableHits = hits.filter { ($0["instrumental"] as? Bool) != true }
         let base = usableHits.isEmpty ? hits : usableHits
 
-        let matching = base.filter { hit in
-            guard targetDuration > 0, let dur = hit["duration"] as? Double else { return true }
-            return abs(dur - targetDuration) <= 8.0
-        }
-        let pool = matching.isEmpty ? base : matching
+        let normTitle = foldVietnamese(expectedTitle)
+        let normArtist = foldVietnamese(expectedArtist)
 
-        let sorted = pool.sorted { a, b in
-            let aSynced = (a["syncedLyrics"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
-            let bSynced = (b["syncedLyrics"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
-            if aSynced != bSynced { return aSynced }
-            let aDiff = abs(((a["duration"] as? Double) ?? targetDuration) - targetDuration)
-            let bDiff = abs(((b["duration"] as? Double) ?? targetDuration) - targetDuration)
-            return aDiff < bDiff
+        func scoreHit(_ hit: [String: Any]) -> (synced: Bool, score: Double, durDiff: Double) {
+            let hasSynced = (hit["syncedLyrics"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+            let hitTitle = foldVietnamese(hit["trackName"] as? String ?? "")
+            let hitArtist = foldVietnamese(hit["artistName"] as? String ?? "")
+            let dur = (hit["duration"] as? NSNumber)?.doubleValue ?? 0
+            let durDiff = (targetDuration > 0 && dur > 0) ? abs(dur - targetDuration) : 0
+
+            var s: Double = 0
+            if !normTitle.isEmpty {
+                if hitTitle == normTitle { s += 40 }
+                else if hitTitle.contains(normTitle) || normTitle.contains(hitTitle) { s += 24 }
+            }
+            if !normArtist.isEmpty {
+                if hitArtist == normArtist { s += 30 }
+                else if hitArtist.contains(normArtist) || normArtist.contains(hitArtist) { s += 18 }
+            }
+            if targetDuration > 0 && dur > 0 {
+                if durDiff <= 2.5 { s += 50 }
+                else if durDiff <= 5.0 { s += 32 }
+                else if durDiff <= 8.0 { s += 14 }
+                else if durDiff > 12.0 { s -= 60 }
+            }
+            return (hasSynced, s, durDiff)
         }
 
-        for hit in sorted {
+        let ranked = base.map { ($0, scoreHit($0)) }.sorted { lhs, rhs in
+            if lhs.1.synced != rhs.1.synced { return lhs.1.synced }
+            if abs(lhs.1.score - rhs.1.score) > 0.5 { return lhs.1.score > rhs.1.score }
+            return lhs.1.durDiff < rhs.1.durDiff
+        }
+
+        // First pass: synced lyrics whose duration is within ±12 s of the playing stream
+        for (hit, meta) in ranked where meta.synced {
+            if targetDuration > 0 && meta.durDiff > 12.0 { continue }
             if let synced = hit["syncedLyrics"] as? String, !synced.isEmpty,
                let parsed = Self.parseLRC(synced, providerName: "LRCLib") {
                 return parsed
             }
+        }
+        // Second pass: plain lyrics fallback
+        for (hit, _) in ranked {
             if let plain = hit["plainLyrics"] as? String, !plain.isEmpty,
                let parsed = Self.parsePlain(plain, providerName: "LRCLib") {
                 return parsed
@@ -318,13 +730,28 @@ actor LyricsService {
         return nil
     }
 
+    private static func foldVietnamese(_ text: String) -> String {
+        let stripped = stripSearchPunctuation(text)
+            .replacingOccurrences(of: "đ", with: "d")
+            .replacingOccurrences(of: "Đ", with: "d")
+        return stripped
+            .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "vi_VN"))
+            .split(whereSeparator: \.isWhitespace)
+            .joined(separator: " ")
+    }
+
+    private static func isValidArtist(_ artist: String) -> Bool {
+        let trimmed = artist.trimmingCharacters(in: .whitespacesAndNewlines)
+        return !trimmed.isEmpty && trimmed != "Nghệ sĩ không rõ" && trimmed != "Unknown Artist"
+    }
+
     private static func stripSearchPunctuation(_ text: String) -> String {
-        let disallowed = CharacterSet(charactersIn: "?¿!¡\"'“”‘’()[]{}.,;:")
+        let disallowed = CharacterSet(charactersIn: "?¿!¡\"'“”‘’()[]{}.,;:-–—")
         let cleaned = text.unicodeScalars.map { disallowed.contains($0) ? " " : String($0) }.joined()
         return cleaned.split(whereSeparator: \.isWhitespace).joined(separator: " ")
     }
 
-    // MARK: - Parsers (TTML, LRC, Plain)
+    // MARK: - Parsers (TTML, LRC with [offset:], Plain)
 
     static func parseTTML(_ xml: String, providerName: String, fallbackDurationMs: Int = 0) -> LyricsResult? {
         guard let data = xml.data(using: .utf8) else { return nil }
@@ -361,13 +788,25 @@ actor LyricsService {
 
     static func parseLRC(_ lrc: String, providerName: String) -> LyricsResult? {
         var entries: [(ms: Int, text: String)] = []
-        let pattern = #"\[(\d{1,2}):(\d{2})(?:[\.:](\d{1,3}))?\]"#
-        guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
+        var offsetMs = 0
+
+        let timePattern = #"\[(\d{1,2}):(\d{2})(?:[\.:](\d{1,3}))?\]"#
+        let offsetPattern = #"\[offset:\s*([+-]?\d+)\s*\]"#
+        guard let regex = try? NSRegularExpression(pattern: timePattern) else { return nil }
+        let offsetRegex = try? NSRegularExpression(pattern: offsetPattern, options: [.caseInsensitive])
 
         for rawLine in lrc.components(separatedBy: .newlines) {
             let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !line.isEmpty else { continue }
             let nsLine = line as NSString
+
+            // Honor standard LRC `[offset:+/-ms]` metadata tag (common on Vietnamese LRCLib uploads)
+            if let offsetMatch = offsetRegex?.firstMatch(in: line, range: NSRange(location: 0, length: nsLine.length)),
+               let parsedOffset = Int(nsLine.substring(with: offsetMatch.range(at: 1))) {
+                offsetMs = parsedOffset
+                continue
+            }
+
             let matches = regex.matches(in: line, range: NSRange(location: 0, length: nsLine.length))
             guard !matches.isEmpty else { continue }
 
@@ -383,7 +822,9 @@ actor LyricsService {
                         msFrac = fracStr.count == 2 ? rawFrac * 10 : (fracStr.count == 1 ? rawFrac * 100 : rawFrac)
                     }
                 }
-                entries.append((ms: (m * 60 + s) * 1000 + msFrac, text: lyricText))
+                // Standard LRC spec: positive offset shifts lyrics earlier (subtracted from timestamp)
+                let adjustedMs = max(0, (m * 60 + s) * 1000 + msFrac - offsetMs)
+                entries.append((ms: adjustedMs, text: lyricText))
             }
         }
 
@@ -394,7 +835,7 @@ actor LyricsService {
         var lines: [LyricLine] = []
         for (idx, item) in nonEmpty.enumerated() {
             let nextStart = idx + 1 < nonEmpty.count ? nonEmpty[idx + 1].ms : item.ms + 5000
-            let dur = max(500, nextStart - item.ms)
+            let dur = max(450, nextStart - item.ms)
             let baseLine = LyricLine(startMs: item.ms, durationMs: dur, text: item.text)
             let precomputedWords = synthesizeWordTimings(for: baseLine)
             lines.append(LyricLine(startMs: item.ms, durationMs: dur, text: item.text, words: precomputedWords))
@@ -402,23 +843,26 @@ actor LyricsService {
         return LyricsResult(providerName: providerName, syncKind: .line, lines: insertInstrumentalBreaks(into: lines))
     }
 
-    /// Precomputes stable character-weighted word timings once per LRC line so 120fps rendering
-    /// performs zero per-frame allocations and keeps SwiftUI view identities completely stable.
+    /// Precomputes stable word timings tuned for both English and monosyllabic Vietnamese vocals:
+    /// blends uniform syllable-beat pacing (55%) with character weight (45%) so short Vietnamese words
+    /// stay locked to the actual vocal cadence instead of racing ahead.
     static func synthesizeWordTimings(for line: LyricLine) -> [LyricWord] {
         let tokens = line.text.split(separator: " ", omittingEmptySubsequences: true).map(String.init)
         guard !tokens.isEmpty else { return [] }
 
         let totalChars = max(tokens.reduce(0) { $0 + max($1.count, 1) }, 1)
-        let naturalSingMs = max(1400, min(line.durationMs, totalChars * 95))
-        let activeWindowMs = max(500, min(line.durationMs, naturalSingMs))
+        let naturalSingMs = max(1200, min(line.durationMs, max(tokens.count * 440, totalChars * 95)))
+        let activeWindowMs = max(450, min(line.durationMs, naturalSingMs))
 
         var cursorMs = line.startMs
         var words: [LyricWord] = []
         words.reserveCapacity(tokens.count)
 
+        let uniformShare = 1.0 / Double(tokens.count)
         for (idx, token) in tokens.enumerated() {
-            let weight = Double(max(token.count, 1)) / Double(totalChars)
-            let wordDur = max(120, Int((Double(activeWindowMs) * weight).rounded()))
+            let charShare = Double(max(token.count, 1)) / Double(totalChars)
+            let weight = 0.55 * uniformShare + 0.45 * charShare
+            let wordDur = max(110, Int((Double(activeWindowMs) * weight).rounded()))
             let suffix = idx < tokens.count - 1 ? " " : ""
             words.append(
                 LyricWord(
@@ -490,8 +934,8 @@ actor LyricsService {
 
     private static func cleanedTitle(_ title: String) -> String {
         let patterns = [
-            #"\s*[\(\[]\s*(official|lyric|audio|video|hd|4k|visualizer|remastered).*?[\)\]]"#,
-            #"\s*[\(\[]\s*(feat\.?|ft\.?).*?[\)\]]"#
+            #"\s*[\(\[]\s*(official|lyric|audio|video|hd|4k|visualizer|remastered|mv|music video).*?[\)\]]"#,
+            #"\s*[\(\[]\s*(feat\.?|ft\.?|cùng với).*?[\)\]]"#
         ]
         var cleaned = title
         for pat in patterns {

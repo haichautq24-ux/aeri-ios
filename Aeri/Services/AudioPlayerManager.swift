@@ -388,7 +388,12 @@ final class AudioPlayerManager {
         updateNowPlayingInfo()
 
         loadArtwork(for: track)
-        loadLyrics(for: track)
+        let initialKnownDur = track.durationSeconds ?? 0
+        if initialKnownDur > 0 {
+            loadLyrics(for: track, resolvedDurationSeconds: initialKnownDur)
+        } else {
+            isLoadingLyrics = true
+        }
         if startOffset < 0.2 {
             // Once playback moves beyond the original playlist tracks into infinite continuation, clear playlist tag
             if let boundary = playlistOriginalCount, currentIndex >= boundary {
@@ -410,14 +415,23 @@ final class AudioPlayerManager {
                 if let localURL = DownloadManager.shared.localFileURL(for: track.id) {
                     item = AVPlayerItem(url: localURL)
                     self.activeStreamBadge = "OFFLINE M4A"
+                    if initialKnownDur == 0 {
+                        self.loadLyrics(for: track, resolvedDurationSeconds: nil)
+                    }
                 } else {
                     let source = try await InnerTubeClient.shared.resolvePlayableStream(
                         videoId: track.id,
                         quality: effectiveQuality
                     )
                     if Task.isCancelled { return }
+                    let resolvedDur = source.durationSeconds.map { Int($0.rounded()) } ?? 0
                     if let sourceDur = source.durationSeconds, sourceDur > 0 {
                         self.duration = sourceDur
+                    }
+                    // Fetch (or re-sync) lyrics using the exact playing audio stream's duration so
+                    // Musixmatch & LRCLib match the exact studio vs MV version for Vietnamese songs.
+                    if initialKnownDur == 0 || (resolvedDur > 0 && abs(resolvedDur - initialKnownDur) >= 3) {
+                        self.loadLyrics(for: track, resolvedDurationSeconds: resolvedDur > 0 ? resolvedDur : nil)
                     }
                     self.activeStreamBadge = isDataSaverCellular ? "TIẾT KIỆM 4G" : effectiveQuality.badgeLabel
                     let asset = AVURLAsset(
@@ -584,10 +598,14 @@ final class AudioPlayerManager {
         }
     }
 
-    private func loadLyrics(for track: Track) {
+    private func loadLyrics(for track: Track, resolvedDurationSeconds: Int? = nil) {
+        lyricsTask?.cancel()
         isLoadingLyrics = true
         lyricsTask = Task { [weak self] in
-            let result = await LyricsService.shared.fetchLyrics(for: track)
+            let result = await LyricsService.shared.fetchLyrics(
+                for: track,
+                resolvedDurationSeconds: resolvedDurationSeconds
+            )
             guard !Task.isCancelled else { return }
             await MainActor.run {
                 self?.currentLyrics = result

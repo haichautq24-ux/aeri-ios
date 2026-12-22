@@ -207,7 +207,7 @@ struct SettingsView: View {
                                     .font(.subheadline.monospacedDigit().weight(.semibold))
                                     .foregroundStyle(settings.accentColor)
                             }
-                            Slider(value: $settings.lyricsOffsetSeconds, in: -2.0...2.0, step: 0.1)
+                            Slider(value: $settings.lyricsOffsetSeconds, in: -5.0...5.0, step: 0.1)
                                 .tint(settings.accentColor)
                         }
                         .padding(.vertical, 4)

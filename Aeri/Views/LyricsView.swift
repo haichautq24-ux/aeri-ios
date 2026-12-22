@@ -11,8 +11,8 @@ struct LyricsView: View {
     @State private var isUserBrowsing = false
     @State private var resumeAutoScrollTask: Task<Void, Never>?
 
-    private static let richSyncLeadSec: Double = 0.150
-    private static let lineSyncLeadSec: Double = 0.115
+    private static let richSyncLeadSec: Double = 0.075
+    private static let lineSyncLeadSec: Double = 0.045
 
     var body: some View {
         Group {
@@ -57,13 +57,51 @@ struct LyricsView: View {
                                 }
                             }
 
-                            HStack(spacing: 8) {
-                                Text("Nguồn: \(lyrics.providerName)")
-                                Text("•")
-                                Text(syncLabel(for: lyrics.syncKind))
+                            VStack(alignment: .leading, spacing: 10) {
+                                HStack(spacing: 8) {
+                                    Text("Nguồn: \(lyrics.providerName)")
+                                    Text("•")
+                                    Text(syncLabel(for: lyrics.syncKind))
+                                }
+                                .font(.caption)
+                                .foregroundStyle(.white.opacity(0.54))
+
+                                if lyrics.syncKind != .unsynced {
+                                    HStack(spacing: 10) {
+                                        Text("Chỉnh khớp lời:")
+                                            .font(.caption2)
+                                            .foregroundStyle(.white.opacity(0.55))
+
+                                        Button("-0.5s") {
+                                            settings.lyricsOffsetSeconds = max(-5.0, (settings.lyricsOffsetSeconds - 0.5).rounded(toPlaces: 1))
+                                        }
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundStyle(.white)
+                                        .padding(.horizontal, 9)
+                                        .padding(.vertical, 4)
+                                        .background(.white.opacity(0.14), in: Capsule())
+
+                                        Button(String(format: "%+.1fs", settings.lyricsOffsetSeconds)) {
+                                            settings.lyricsOffsetSeconds = 0.0
+                                        }
+                                        .font(.caption2.monospacedDigit().weight(.semibold))
+                                        .foregroundStyle(abs(settings.lyricsOffsetSeconds) > 0.05 ? settings.accentColor : .white.opacity(0.85))
+                                        .padding(.horizontal, 9)
+                                        .padding(.vertical, 4)
+                                        .background(.white.opacity(0.10), in: Capsule())
+
+                                        Button("+0.5s") {
+                                            settings.lyricsOffsetSeconds = min(5.0, (settings.lyricsOffsetSeconds + 0.5).rounded(toPlaces: 1))
+                                        }
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundStyle(.white)
+                                        .padding(.horizontal, 9)
+                                        .padding(.vertical, 4)
+                                        .background(.white.opacity(0.14), in: Capsule())
+                                    }
+                                    .buttonStyle(.plain)
+                                }
                             }
-                            .font(.caption)
-                            .foregroundStyle(.white.opacity(0.48))
                             .padding(.top, 20)
                         }
                         .padding(.vertical, 76)
@@ -248,8 +286,8 @@ private struct KaraokeWordSpan: View {
         let start = Double(word.startMs) / 1000.0
         let dur = max(Double(word.durationMs) / 1000.0, 0.08)
 
-        let lead = dur * 0.08
-        let swipeDur = max(dur * 1.35, 0.14)
+        let lead = dur * 0.04
+        let swipeDur = max(dur * 1.08, 0.12)
         let swipeProgress = min(max((clockSec - (start - lead)) / swipeDur, 0.0), 1.0)
 
         let edgeStart = -0.16 + 1.48 * swipeProgress
@@ -340,6 +378,13 @@ private struct ActiveInstrumentalRow: View {
         }
         .padding(.vertical, 6)
         .blur(radius: blur)
+    }
+}
+
+private extension Double {
+    func rounded(toPlaces places: Int) -> Double {
+        let factor = pow(10.0, Double(places))
+        return (self * factor).rounded() / factor
     }
 }
 

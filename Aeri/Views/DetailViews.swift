@@ -273,18 +273,32 @@ struct ArtistDetailView: View {
 
                     if !artist.topSongs.isEmpty {
                         VStack(alignment: .leading, spacing: 8) {
-                            Text("Bài hát nổi bật")
-                                .font(.title3.bold())
-                                .foregroundStyle(.white)
-                                .padding(.horizontal)
+                            HStack {
+                                Text("Bài hát nổi bật (\(artist.topSongs.count))")
+                                    .font(.title3.bold())
+                                    .foregroundStyle(.white)
+                                Spacer()
+                                Button {
+                                    player.playQueue(artist.topSongs, startAt: 0, shuffle: true)
+                                } label: {
+                                    Label("Trộn bài", systemImage: "shuffle")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(.white)
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 6)
+                                        .background(.white.opacity(0.14), in: Capsule())
+                                }
+                                .buttonStyle(.plain)
+                            }
+                            .padding(.horizontal)
 
-                            VStack(spacing: 0) {
+                            LazyVStack(spacing: 0) {
                                 ForEach(Array(artist.topSongs.enumerated()), id: \.element.id) { idx, track in
-                                    TrackRowView(track: track) {
+                                    TrackRowView(track: track, trackNumber: idx + 1) {
                                         player.playQueue(artist.topSongs, startAt: idx)
                                     }
                                     if idx < artist.topSongs.count - 1 {
-                                        Divider().background(.white.opacity(0.1)).padding(.leading, 60)
+                                        Divider().background(.white.opacity(0.1)).padding(.leading, 36)
                                     }
                                 }
                             }

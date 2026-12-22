@@ -891,11 +891,70 @@ actor InnerTubeClient {
         return Self.parseCollection(json, fallbackId: id, isAlbum: isAlbum)
     }
 
-    // MARK: - Artist
+    // MARK: - Artist (with up to 50 top songs via full songs endpoint + artist song search)
 
     func fetchArtist(id: String) async throws -> ArtistDetail {
         let json = try await callWebRemix(endpoint: "browse", body: ["browseId": id], authenticated: true)
-        return Self.parseArtist(json, id: id)
+        let base = Self.parseArtist(json, id: id)
+        var expandedSongs = base.topSongs
+
+        // 1. Follow YouTube Music's "See all songs" bottomEndpoint (`VLOLAK...` / `MPAD...`) for up to 50 top songs
+        if expandedSongs.count < 50, let songsEndpoint = Self.extractArtistSongsEndpoint(from: json) {
+            var body: [String: Any] = ["browseId": songsEndpoint.browseId]
+            if let params = songsEndpoint.params, !params.isEmpty {
+                body["params"] = params
+            }
+            if let songsJson = try? await callWebRemix(endpoint: "browse", body: body, authenticated: true) {
+                let shelf = Self.findDict(in: songsJson, key: "musicPlaylistShelfRenderer")
+                    ?? Self.findDict(in: songsJson, key: "musicShelfRenderer")
+                let fetched = (shelf?.array("contents") ?? []).compactMap { Self.parseListItemTrack($0) }
+                expandedSongs = RecommendationEngine.deduplicateTracks(expandedSongs + fetched)
+            }
+        }
+
+        // 2. Top up to 50 songs via artist song searches when the artist page exposes fewer than 50 tracks
+        if expandedSongs.count < 50 && !base.name.isEmpty && base.name != "Artist" {
+            async let primarySearch = (try? await searchSongsOnly(query: base.name)) ?? []
+            async let secondarySearch = (try? await searchSongsOnly(query: "\(base.name) top songs hits")) ?? []
+            let searched = RecommendationEngine.deduplicateTracks(await primarySearch + await secondarySearch)
+            let normArtist = base.name.lowercased()
+            let exactArtist = searched.filter { $0.artistLine.lowercased().contains(normArtist) }
+            let others = searched.filter { !$0.artistLine.lowercased().contains(normArtist) }
+            expandedSongs = RecommendationEngine.deduplicateTracks(expandedSongs + exactArtist + others)
+        }
+
+        return ArtistDetail(
+            id: base.id,
+            name: base.name,
+            description: base.description,
+            subscribers: base.subscribers,
+            thumbnailURL: base.thumbnailURL,
+            topSongs: Array(expandedSongs.prefix(50)),
+            shelves: base.shelves
+        )
+    }
+
+    static func extractArtistSongsEndpoint(from json: [String: Any]) -> (browseId: String, params: String?)? {
+        let contents = json
+            .dict("contents")?
+            .dict("singleColumnBrowseResultsRenderer")?
+            .array("tabs")
+            .first?
+            .dict("tabRenderer")?
+            .dict("content")?
+            .dict("sectionListRenderer")?
+            .array("contents") ?? []
+
+        for item in contents {
+            guard let shelf = item.dict("musicShelfRenderer"),
+                  let browse = shelf.dict("bottomEndpoint")?.dict("browseEndpoint")
+                    ?? shelf.dict("title")?.array("runs").first?.dict("navigationEndpoint")?.dict("browseEndpoint"),
+                  let browseId = browse.string("browseId"), !browseId.isEmpty else {
+                continue
+            }
+            return (browseId: browseId, params: browse.string("params"))
+        }
+        return nil
     }
 
     // MARK: - Library (Signed-In)
