@@ -1,10 +1,11 @@
 import SwiftUI
 import UIKit
 
-/// Inline "Hàng đợi" queue with interactive swipe actions:
-/// - Light swipe left reveals 3 actions: Tim bài hát, Ưu tiên phát tiếp theo, Xóa khỏi hàng chờ.
-/// - Strong swipe left triggers a bold crimson warning state ("Thả để xóa" + warning haptic) and deletes on release.
-/// - Deleting displays a bottom-centered toast ("Đã xóa bài hát khỏi hàng chờ") with a working "Hoàn tác" button.
+/// Inline "Hàng đợi" queue with bulletproof UIKit-backed horizontal swipe physics:
+/// - Vertical scrolling never fights horizontal swipes (`UIPanGestureRecognizer` angle check).
+/// - Light swipe left sequentially reveals 3 Liquid Glass action buttons (Thích · Tiếp theo · Xóa).
+/// - Strong swipe left triggers a bold crimson danger state ("Thả để xóa" + warning haptic) and deletes on release.
+/// - Deleting presents an animated floating iOS 26 Liquid Glass toast ("Đã xóa bài hát khỏi hàng chờ") with "Hoàn tác".
 struct InlineQueueView: View {
     private struct DeletedQueueEntry: Equatable {
         let id = UUID()
@@ -18,6 +19,7 @@ struct InlineQueueView: View {
     @State private var openRowKey: String?
     @State private var deletedToast: DeletedQueueEntry?
     @State private var toastHideTask: Task<Void, Never>?
+    @State private var toastBounceToken: Int = 0
 
     var body: some View {
         ZStack(alignment: .bottom) {
@@ -71,19 +73,20 @@ struct InlineQueueView: View {
                             )
                         }
                     }
-                    .padding(.bottom, deletedToast != nil ? 76 : 20)
+                    .padding(.bottom, deletedToast != nil ? 82 : 20)
                 }
             }
 
-            // Bottom-centered Undo toast after deleting a song from the queue
+            // Bottom-centered floating Liquid Glass Undo toast with spring entrance/exit animation
             if let entry = deletedToast {
                 HStack(spacing: 10) {
                     Image(systemName: "trash.circle.fill")
-                        .font(.body)
-                        .foregroundStyle(Color(red: 1.0, green: 0.36, blue: 0.36))
+                        .font(.title3)
+                        .foregroundStyle(Color(red: 1.0, green: 0.36, blue: 0.38))
+                        .symbolEffect(.bounce, value: toastBounceToken)
 
                     Text("Đã xóa bài hát khỏi hàng chờ")
-                        .font(.footnote.weight(.medium))
+                        .font(.footnote.weight(.semibold))
                         .foregroundStyle(.white)
                         .lineLimit(1)
 
@@ -94,31 +97,41 @@ struct InlineQueueView: View {
                     } label: {
                         Text("Hoàn tác")
                             .font(.footnote.bold())
-                            .foregroundStyle(.black)
-                            .padding(.horizontal, 12)
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 13)
                             .padding(.vertical, 6)
-                            .background(.white, in: Capsule())
+                            .aeriLiquidGlass(
+                                in: Capsule(),
+                                tint: settings.accentColor.opacity(0.42),
+                                interactive: true
+                            )
                     }
                     .buttonStyle(.plain)
                 }
                 .padding(.horizontal, 14)
-                .padding(.vertical, 10)
-                .background(
-                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .fill(Color.black.opacity(0.76))
+                .padding(.vertical, 11)
+                .aeriLiquidGlass(
+                    in: Capsule(),
+                    tint: Color.white.opacity(0.08),
+                    interactive: true
                 )
-                .aeriLiquidGlass(in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .strokeBorder(.white.opacity(0.18), lineWidth: 0.7)
-                }
-                .shadow(color: .black.opacity(0.42), radius: 14, y: 6)
-                .padding(.horizontal, 6)
+                .shadow(color: .black.opacity(0.32), radius: 18, y: 8)
+                .padding(.horizontal, 4)
                 .padding(.bottom, 8)
-                .transition(.move(edge: .bottom).combined(with: .opacity))
+                .id(entry.id)
+                .transition(
+                    .asymmetric(
+                        insertion: .move(edge: .bottom)
+                            .combined(with: .scale(scale: 0.84, anchor: .bottom))
+                            .combined(with: .opacity),
+                        removal: .move(edge: .bottom)
+                            .combined(with: .scale(scale: 0.90, anchor: .bottom))
+                            .combined(with: .opacity)
+                    )
+                )
             }
         }
-        .animation(.spring(response: 0.32, dampingFraction: 0.84), value: deletedToast)
+        .animation(.spring(response: 0.42, dampingFraction: 0.74), value: deletedToast)
     }
 
     private func handleDelete(at index: Int) {
@@ -130,12 +143,15 @@ struct InlineQueueView: View {
         guard let removed = removedResult else { return }
 
         let entry = DeletedQueueEntry(track: removed.track, originalIndex: removed.originalIndex)
-        deletedToast = entry
+        withAnimation(.spring(response: 0.42, dampingFraction: 0.74)) {
+            deletedToast = entry
+            toastBounceToken += 1
+        }
         toastHideTask?.cancel()
         toastHideTask = Task { @MainActor in
             try? await Task.sleep(for: .seconds(5.0))
             guard !Task.isCancelled, deletedToast?.id == entry.id else { return }
-            withAnimation(.easeOut(duration: 0.24)) {
+            withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
                 deletedToast = nil
             }
         }
@@ -144,10 +160,16 @@ struct InlineQueueView: View {
     private func handleUndo(_ entry: DeletedQueueEntry) {
         toastHideTask?.cancel()
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        withAnimation(.spring(response: 0.34, dampingFraction: 0.84)) {
+        withAnimation(.spring(response: 0.36, dampingFraction: 0.82)) {
             player.restoreRemovedTrack(entry.track, at: entry.originalIndex)
             deletedToast = nil
         }
+    }
+
+    /// Computes normalized 0...1 reveal progress for each sequential action button based on swipe distance.
+    nonisolated static func buttonRevealProgress(revealWidth: CGFloat, startAt: CGFloat, fullAt: CGFloat) -> CGFloat {
+        guard fullAt > startAt else { return revealWidth >= startAt ? 1 : 0 }
+        return min(max((revealWidth - startAt) / (fullAt - startAt), 0), 1)
     }
 }
 
@@ -168,42 +190,115 @@ private struct SwipeableQueueRow: View {
     @State private var baseOffsetX: CGFloat = 0
     @State private var isDraggingHorizontally = false
     @State private var isArmedToDelete = false
+    @State private var isSnappedOpen = false
+    @State private var cascadeStage: Int = 0
+    @State private var cascadeTask: Task<Void, Never>?
 
-    private var openSnapWidth: CGFloat { isCurrent ? 68 : 192 }
-    private let deleteThreshold: CGFloat = 212
+    private var openSnapWidth: CGFloat { isCurrent ? 70 : 196 }
+    private let deleteThreshold: CGFloat = 216
 
     var body: some View {
         ZStack(alignment: .trailing) {
-            // Trailing action area revealed on swipe left
+            // Trailing action area revealed sequentially on swipe left
             trailingActionsTray
 
-            // Main foreground queue track row
+            // Main foreground queue track row with UIKit horizontal pan + tap overlay
             rowContent
-                .offset(x: offsetX)
-                .contentShape(Rectangle())
-                .onTapGesture {
-                    if offsetX < -8 {
-                        closeRow()
-                    } else {
-                        onTap()
-                    }
+                .overlay {
+                    HorizontalSwipePanCatcher(
+                        isOpen: offsetX < -8,
+                        onTap: {
+                            if offsetX < -8 {
+                                closeRow()
+                            } else {
+                                onTap()
+                            }
+                        },
+                        onPanBegan: {
+                            isDraggingHorizontally = true
+                            baseOffsetX = offsetX
+                            if openRowKey != rowKey {
+                                openRowKey = rowKey
+                            }
+                        },
+                        onPanChanged: { dx in
+                            let rawTarget = baseOffsetX + dx
+                            let maxPull: CGFloat = isCurrent ? (openSnapWidth + 24) : 295
+                            let clamped = min(0, max(-maxPull, rawTarget))
+                            offsetX = clamped
+
+                            if !isCurrent {
+                                let shouldArm = (-clamped >= deleteThreshold)
+                                if shouldArm != isArmedToDelete {
+                                    isArmedToDelete = shouldArm
+                                    if shouldArm {
+                                        UINotificationFeedbackGenerator().notificationOccurred(.warning)
+                                    } else {
+                                        UIImpactFeedbackGenerator(style: .soft).impactOccurred()
+                                    }
+                                }
+                            }
+                        },
+                        onPanEnded: { dx, vx in
+                            isDraggingHorizontally = false
+                            let currentLeft = -offsetX
+                            let projectedLeft = -(baseOffsetX + dx + vx * 0.14)
+
+                            // Strong swipe deletes automatically with unmistakable warning state
+                            if !isCurrent && (isArmedToDelete || (currentLeft > openSnapWidth * 0.85 && projectedLeft >= deleteThreshold + 65)) {
+                                UINotificationFeedbackGenerator().notificationOccurred(.success)
+                                withAnimation(.easeIn(duration: 0.16)) {
+                                    offsetX = -350
+                                }
+                                isArmedToDelete = false
+                                isSnappedOpen = false
+                                baseOffsetX = 0
+                                Task { @MainActor in
+                                    try? await Task.sleep(for: .milliseconds(140))
+                                    offsetX = 0
+                                    onDelete()
+                                }
+                                return
+                            }
+
+                            // Light swipe snaps open cleanly and triggers sequential 1 -> 2 -> 3 button entrance
+                            isArmedToDelete = false
+                            if currentLeft >= 36 || projectedLeft >= 85 {
+                                openRowKey = rowKey
+                                isSnappedOpen = true
+                                withAnimation(.spring(response: 0.30, dampingFraction: 0.80)) {
+                                    offsetX = -openSnapWidth
+                                    baseOffsetX = -openSnapWidth
+                                }
+                                startSequentialButtonCascade()
+                            } else {
+                                closeRow()
+                            }
+                        }
+                    )
                 }
-                .simultaneousGesture(swipeGesture)
+                .offset(x: offsetX)
         }
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         .onChange(of: openRowKey) { _, newKey in
             if newKey != rowKey && offsetX != 0 && !isDraggingHorizontally {
+                cascadeTask?.cancel()
                 withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
                     offsetX = 0
                     baseOffsetX = 0
                     isArmedToDelete = false
+                    isSnappedOpen = false
+                    cascadeStage = 0
                 }
             }
         }
         .onChange(of: track.id) { _, _ in
+            cascadeTask?.cancel()
             offsetX = 0
             baseOffsetX = 0
             isArmedToDelete = false
+            isSnappedOpen = false
+            cascadeStage = 0
             isDraggingHorizontally = false
         }
     }
@@ -213,12 +308,12 @@ private struct SwipeableQueueRow: View {
         let revealWidth = max(0, -offsetX)
         if revealWidth > 2 {
             if !isCurrent && isArmedToDelete {
-                // High-visibility destructive warning bar so user immediately sees strong swipe will delete
+                // High-visibility destructive warning bar so user never confuses strong swipe with light swipe
                 HStack(spacing: 8) {
                     Spacer(minLength: 8)
                     Image(systemName: "trash.fill")
                         .font(.headline.bold())
-                        .scaleEffect(1.22)
+                        .scaleEffect(1.24)
                     Text("Thả để xóa")
                         .font(.subheadline.bold())
                 }
@@ -229,8 +324,8 @@ private struct SwipeableQueueRow: View {
                 .background(
                     LinearGradient(
                         colors: [
-                            Color(red: 0.96, green: 0.16, blue: 0.20),
-                            Color(red: 0.78, green: 0.06, blue: 0.14)
+                            Color(red: 0.98, green: 0.16, blue: 0.22),
+                            Color(red: 0.78, green: 0.05, blue: 0.14)
                         ],
                         startPoint: .leading,
                         endPoint: .trailing
@@ -239,12 +334,23 @@ private struct SwipeableQueueRow: View {
                 )
                 .overlay {
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .strokeBorder(Color(red: 1.0, green: 0.55, blue: 0.55), lineWidth: 1.5)
+                        .strokeBorder(Color(red: 1.0, green: 0.58, blue: 0.58), lineWidth: 1.6)
                 }
-                .animation(.spring(response: 0.22, dampingFraction: 0.78), value: isArmedToDelete)
+                .animation(.spring(response: 0.22, dampingFraction: 0.76), value: isArmedToDelete)
             } else {
-                HStack(spacing: 5) {
-                    // 1. Tim bài hát
+                // Physical right-to-left uncover while dragging + crisp 1 -> 2 -> 3 sequential spring pop-in when snapped open
+                let dragDeleteP = InlineQueueView.buttonRevealProgress(revealWidth: revealWidth, startAt: 10, fullAt: 66)
+                let dragNextP = InlineQueueView.buttonRevealProgress(revealWidth: revealWidth, startAt: 60, fullAt: 130)
+                let dragLikeP = isCurrent
+                    ? InlineQueueView.buttonRevealProgress(revealWidth: revealWidth, startAt: 10, fullAt: 64)
+                    : InlineQueueView.buttonRevealProgress(revealWidth: revealWidth, startAt: 118, fullAt: 190)
+
+                let likeShown = isSnappedOpen ? (cascadeStage >= 1 ? 1.0 : 0.0) : Double(dragLikeP)
+                let nextShown = isSnappedOpen ? (cascadeStage >= 2 ? 1.0 : 0.0) : Double(dragNextP)
+                let deleteShown = isSnappedOpen ? (cascadeStage >= 3 ? 1.0 : 0.0) : Double(dragDeleteP)
+
+                HStack(spacing: 6) {
+                    // 1. Tim bài hát (pops in 1st in sequential cascade)
                     Button {
                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
                         onToggleLike()
@@ -259,15 +365,20 @@ private struct SwipeableQueueRow: View {
                         .foregroundStyle(.white)
                         .frame(width: 58)
                         .frame(maxHeight: .infinity)
-                        .background(
-                            Color(red: 0.94, green: 0.24, blue: 0.44).opacity(0.92),
-                            in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .aeriLiquidGlass(
+                            in: RoundedRectangle(cornerRadius: 11, style: .continuous),
+                            tint: Color(red: 0.96, green: 0.22, blue: 0.44).opacity(0.68),
+                            interactive: true
                         )
                     }
                     .buttonStyle(.plain)
+                    .opacity(likeShown)
+                    .scaleEffect(0.66 + 0.34 * CGFloat(likeShown))
+                    .offset(y: (1.0 - CGFloat(likeShown)) * 10)
+                    .animation(.spring(response: 0.30, dampingFraction: 0.72), value: cascadeStage)
 
                     if !isCurrent {
-                        // 2. Ưu tiên phát tiếp theo
+                        // 2. Ưu tiên phát tiếp theo (pops in 2nd)
                         Button {
                             UIImpactFeedbackGenerator(style: .light).impactOccurred()
                             onPrioritizeNext()
@@ -282,14 +393,19 @@ private struct SwipeableQueueRow: View {
                             .foregroundStyle(.white)
                             .frame(width: 60)
                             .frame(maxHeight: .infinity)
-                            .background(
-                                Color(red: 0.14, green: 0.52, blue: 0.96).opacity(0.92),
-                                in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .aeriLiquidGlass(
+                                in: RoundedRectangle(cornerRadius: 11, style: .continuous),
+                                tint: Color(red: 0.14, green: 0.54, blue: 0.98).opacity(0.68),
+                                interactive: true
                             )
                         }
                         .buttonStyle(.plain)
+                        .opacity(nextShown)
+                        .scaleEffect(0.66 + 0.34 * CGFloat(nextShown))
+                        .offset(y: (1.0 - CGFloat(nextShown)) * 10)
+                        .animation(.spring(response: 0.30, dampingFraction: 0.72), value: cascadeStage)
 
-                        // 3. Xóa khỏi danh sách chờ
+                        // 3. Xóa khỏi hàng chờ (pops in 3rd)
                         Button {
                             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                             onDelete()
@@ -303,12 +419,17 @@ private struct SwipeableQueueRow: View {
                             .foregroundStyle(.white)
                             .frame(width: 58)
                             .frame(maxHeight: .infinity)
-                            .background(
-                                Color(red: 0.90, green: 0.20, blue: 0.22).opacity(0.94),
-                                in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .aeriLiquidGlass(
+                                in: RoundedRectangle(cornerRadius: 11, style: .continuous),
+                                tint: Color(red: 0.94, green: 0.18, blue: 0.22).opacity(0.74),
+                                interactive: true
                             )
                         }
                         .buttonStyle(.plain)
+                        .opacity(deleteShown)
+                        .scaleEffect(0.66 + 0.34 * CGFloat(deleteShown))
+                        .offset(y: (1.0 - CGFloat(deleteShown)) * 10)
+                        .animation(.spring(response: 0.30, dampingFraction: 0.72), value: cascadeStage)
                     }
                 }
                 .padding(.leading, 6)
@@ -362,91 +483,119 @@ private struct SwipeableQueueRow: View {
         .padding(.vertical, 8)
         .background(
             isArmedToDelete
-                ? Color(red: 0.85, green: 0.14, blue: 0.18).opacity(0.32)
+                ? Color(red: 0.85, green: 0.14, blue: 0.18).opacity(0.34)
                 : (isCurrent ? Color.white.opacity(0.14) : Color.white.opacity(0.05)),
             in: RoundedRectangle(cornerRadius: 12, style: .continuous)
         )
         .opacity(isArmedToDelete ? 0.78 : 1.0)
     }
 
-    private var swipeGesture: some Gesture {
-        DragGesture(minimumDistance: 12)
-            .onChanged { value in
-                let dx = value.translation.width
-                let dy = value.translation.height
-
-                if !isDraggingHorizontally {
-                    // Only capture deliberate horizontal gestures so vertical queue scrolling stays smooth
-                    guard abs(dx) > abs(dy) * 1.35 else { return }
-                    guard dx < 0 || baseOffsetX < 0 else { return }
-                    isDraggingHorizontally = true
-                    if openRowKey != rowKey {
-                        openRowKey = rowKey
-                    }
-                }
-
-                let rawTarget = baseOffsetX + dx
-                let maxPull: CGFloat = isCurrent ? (openSnapWidth + 24) : 290
-                let clamped = min(0, max(-maxPull, rawTarget))
-                offsetX = clamped
-
-                if !isCurrent {
-                    let shouldArm = (-clamped >= deleteThreshold)
-                    if shouldArm != isArmedToDelete {
-                        isArmedToDelete = shouldArm
-                        if shouldArm {
-                            UINotificationFeedbackGenerator().notificationOccurred(.warning)
-                        } else {
-                            UIImpactFeedbackGenerator(style: .soft).impactOccurred()
-                        }
-                    }
-                }
-            }
-            .onEnded { value in
-                guard isDraggingHorizontally else { return }
-                isDraggingHorizontally = false
-
-                let predictedLeft = -(baseOffsetX + value.predictedEndTranslation.width)
-                let currentLeft = -offsetX
-
-                // Strong swipe deletes automatically with unmistakable visual confirmation
-                if !isCurrent && (isArmedToDelete || (currentLeft > openSnapWidth * 0.88 && predictedLeft >= deleteThreshold + 75)) {
-                    UINotificationFeedbackGenerator().notificationOccurred(.success)
-                    withAnimation(.easeIn(duration: 0.16)) {
-                        offsetX = -340
-                    }
-                    isArmedToDelete = false
-                    baseOffsetX = 0
-                    Task { @MainActor in
-                        try? await Task.sleep(for: .milliseconds(140))
-                        offsetX = 0
-                        onDelete()
-                    }
-                    return
-                }
-
-                // Light swipe snaps open cleanly to reveal the 3 action buttons
-                isArmedToDelete = false
-                if currentLeft >= 44 || predictedLeft >= 95 {
-                    openRowKey = rowKey
-                    withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) {
-                        offsetX = -openSnapWidth
-                        baseOffsetX = -openSnapWidth
-                    }
-                } else {
-                    closeRow()
-                }
-            }
+    private func startSequentialButtonCascade() {
+        cascadeTask?.cancel()
+        cascadeStage = 0
+        cascadeTask = Task { @MainActor in
+            cascadeStage = 1
+            try? await Task.sleep(for: .milliseconds(65))
+            guard !Task.isCancelled, isSnappedOpen else { return }
+            cascadeStage = 2
+            try? await Task.sleep(for: .milliseconds(65))
+            guard !Task.isCancelled, isSnappedOpen else { return }
+            cascadeStage = 3
+        }
     }
 
     private func closeRow() {
+        cascadeTask?.cancel()
         if openRowKey == rowKey {
             openRowKey = nil
         }
+        isSnappedOpen = false
+        cascadeStage = 0
         withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
             offsetX = 0
             baseOffsetX = 0
             isArmedToDelete = false
+        }
+    }
+}
+
+/// Native UIKit horizontal pan + tap gesture overlay so horizontal swipes inside a SwiftUI `ScrollView`
+/// inside a `.sheet` never get stolen or cancelled by vertical scroll/sheet dismissal.
+private struct HorizontalSwipePanCatcher: UIViewRepresentable {
+    var isOpen: Bool
+    var onTap: () -> Void
+    var onPanBegan: () -> Void
+    var onPanChanged: (CGFloat) -> Void
+    var onPanEnded: (CGFloat, CGFloat) -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(parent: self)
+    }
+
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        view.backgroundColor = .clear
+
+        let pan = UIPanGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handlePan(_:)))
+        pan.delegate = context.coordinator
+        pan.cancelsTouchesInView = true
+        view.addGestureRecognizer(pan)
+
+        let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleTap(_:)))
+        tap.require(toFail: pan)
+        view.addGestureRecognizer(tap)
+
+        return view
+    }
+
+    func updateUIView(_ uiView: UIView, context: Context) {
+        context.coordinator.parent = self
+    }
+
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        var parent: HorizontalSwipePanCatcher
+
+        init(parent: HorizontalSwipePanCatcher) {
+            self.parent = parent
+        }
+
+        @objc func handleTap(_ recognizer: UITapGestureRecognizer) {
+            if recognizer.state == .ended {
+                parent.onTap()
+            }
+        }
+
+        @objc func handlePan(_ recognizer: UIPanGestureRecognizer) {
+            let translation = recognizer.translation(in: recognizer.view)
+            let velocity = recognizer.velocity(in: recognizer.view)
+            switch recognizer.state {
+            case .began:
+                parent.onPanBegan()
+                parent.onPanChanged(translation.x)
+            case .changed:
+                parent.onPanChanged(translation.x)
+            case .ended, .cancelled, .failed:
+                parent.onPanEnded(translation.x, velocity.x)
+            default:
+                break
+            }
+        }
+
+        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            guard let pan = gestureRecognizer as? UIPanGestureRecognizer,
+                  let view = pan.view else { return true }
+            let vel = pan.velocity(in: view)
+            // Begin ONLY when gesture is clearly horizontal and either swiping left or closing an open row
+            guard abs(vel.x) > abs(vel.y) * 1.1 else { return false }
+            return vel.x < 0 || parent.isOpen
+        }
+
+        func gestureRecognizer(
+            _ gestureRecognizer: UIGestureRecognizer,
+            shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
+        ) -> Bool {
+            // Once our horizontal pan begins, prevent ScrollView / sheet dismissal from stealing it
+            false
         }
     }
 }
