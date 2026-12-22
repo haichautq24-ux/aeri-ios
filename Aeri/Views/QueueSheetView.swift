@@ -274,7 +274,7 @@ private struct SwipeableQueueRow: View {
                         }
                     )
                 )
-                .simultaneousGesture(
+                .gesture(
                     QueueLongPressReorderGesture(
                         isEnabled: offsetX > -8 && !isPanning,
                         onBegan: onReorderBegan,
