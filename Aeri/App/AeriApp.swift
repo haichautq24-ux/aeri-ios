@@ -83,26 +83,37 @@ struct AeriApp: App {
     @State private var recommendations = RecommendationEngine.shared
     @State private var searchHistory = SearchHistoryStore.shared
     @State private var savedPlaylists = SavedPlaylistsStore.shared
+    @State private var startup = AppStartupManager.shared
 
     var body: some Scene {
         WindowGroup {
-            RootTabView()
-                .environment(player)
-                .environment(downloads)
-                .environment(sessionStore)
-                .environment(settings)
-                .environment(history)
-                .environment(recommendations)
-                .environment(searchHistory)
-                .environment(savedPlaylists)
-                .tint(settings.accentColor)
-                .preferredColorScheme(.dark)
-                .task {
-                    recommendations.loadForAppLaunchIfNeeded()
-                    if sessionStore.isSignedIn {
-                        await sessionStore.syncAccountData()
-                    }
+            ZStack {
+                if startup.isFinished {
+                    RootTabView()
+                        .transition(.opacity)
                 }
+
+                if !startup.isFinished {
+                    LaunchLoadingView(progress: startup.progress)
+                        .transition(.opacity.combined(with: .scale(scale: 1.04)))
+                        .zIndex(10)
+                }
+            }
+            .animation(.easeOut(duration: 0.42), value: startup.isFinished)
+            .environment(player)
+            .environment(downloads)
+            .environment(sessionStore)
+            .environment(settings)
+            .environment(history)
+            .environment(recommendations)
+            .environment(searchHistory)
+            .environment(savedPlaylists)
+            .environment(startup)
+            .tint(settings.accentColor)
+            .preferredColorScheme(.dark)
+            .task {
+                await startup.runStartup()
+            }
         }
     }
 }

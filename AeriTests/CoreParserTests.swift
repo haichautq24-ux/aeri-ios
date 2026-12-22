@@ -547,4 +547,18 @@ final class CoreParserTests: XCTestCase {
         XCTAssertEqual(movedActive?.queue.map(\.id), ["q0", "q2", "q3", "q1"])
         XCTAssertEqual(movedActive?.currentIndex, 3) // q1 moved to index 3
     }
+
+    func testStartupProgressComputation() {
+        XCTAssertEqual(AppStartupManager.computeProgress(completed: [], isSignedIn: true), 0.0, accuracy: 0.001)
+        XCTAssertEqual(AppStartupManager.computeProgress(completed: [.localState], isSignedIn: true), 0.16, accuracy: 0.001)
+
+        let signedOutDone: Set<AppStartupManager.StartupMilestone> = [
+            .localState, .recommendations, .homeFeed, .trending
+        ]
+        XCTAssertEqual(AppStartupManager.computeProgress(completed: signedOutDone, isSignedIn: false), 1.0, accuracy: 0.001)
+        XCTAssertLessThan(AppStartupManager.computeProgress(completed: signedOutDone, isSignedIn: true), 1.0)
+
+        let allDone = Set(AppStartupManager.StartupMilestone.allCases)
+        XCTAssertEqual(AppStartupManager.computeProgress(completed: allDone, isSignedIn: true), 1.0, accuracy: 0.001)
+    }
 }

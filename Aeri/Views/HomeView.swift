@@ -6,6 +6,7 @@ struct HomeView: View {
     @Environment(ListeningHistoryStore.self) private var history
     @Environment(RecommendationEngine.self) private var recommendations
     @Environment(SessionStore.self) private var sessionStore
+    @Environment(AppStartupManager.self) private var startup
 
     @State private var chips: [HomeChip] = []
     @State private var shelves: [MediaShelf] = []
@@ -458,6 +459,13 @@ struct HomeView: View {
     }
 
     private func loadHome(params: String?) async {
+        if params == nil, shelves.isEmpty, let preloaded = startup.consumePreloadedHomeFeed() {
+            chips = preloaded.chips
+            shelves = preloaded.shelves
+            continuationToken = preloaded.continuation
+            isLoading = false
+            return
+        }
         isLoading = true
         errorMessage = nil
         do {
