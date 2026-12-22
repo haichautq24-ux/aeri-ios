@@ -45,12 +45,14 @@ struct LibraryView: View {
                             categoryRow(title: "Đĩa nhạc", systemImage: "square.stack", count: albums.count)
                         }
                         Divider().background(.white.opacity(0.12)).padding(.leading, 52)
-
-                        NavigationLink(value: BrowseTarget.playlist(id: "VLLM")) {
-                            categoryRow(title: "Bài hát đã thích", systemImage: "heart.fill", count: nil)
-                        }
-                        Divider().background(.white.opacity(0.12)).padding(.leading, 52)
                     }
+
+                    NavigationLink {
+                        LikedTracksLibraryView()
+                    } label: {
+                        categoryRow(title: "Bài hát đã thích", systemImage: "heart.fill", count: player.likedTracks.count)
+                    }
+                    Divider().background(.white.opacity(0.12)).padding(.leading, 52)
 
                     NavigationLink {
                         SavedPlaylistsLibraryView()
@@ -383,6 +385,72 @@ private struct SavedPlaylistsLibraryView: View {
         .scrollContentBackground(.hidden)
         .aeriBackdrop()
         .navigationTitle("Danh sách phát đã lưu")
+    }
+}
+
+private struct LikedTracksLibraryView: View {
+    @Environment(AudioPlayerManager.self) private var player
+    @Environment(SettingsStore.self) private var settings
+
+    var body: some View {
+        List {
+            if !player.likedTracks.isEmpty {
+                Section {
+                    HStack(spacing: 12) {
+                        Button {
+                            player.playQueue(player.likedTracks, startAt: 0, shuffle: false)
+                        } label: {
+                            Label("Phát", systemImage: "play.fill")
+                                .font(.headline)
+                                .foregroundStyle(settings.accentColor)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 12)
+                                .background(settings.accentColor.opacity(0.16), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+
+                        Button {
+                            player.playQueue(player.likedTracks, startAt: 0, shuffle: true)
+                        } label: {
+                            Label("Trộn bài", systemImage: "shuffle")
+                                .font(.headline)
+                                .foregroundStyle(settings.accentColor)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 12)
+                                .background(settings.accentColor.opacity(0.16), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
+                    .listRowBackground(Color.clear)
+                }
+
+                Section("Bài hát đã thích (\(player.likedTracks.count))") {
+                    ForEach(Array(player.likedTracks.enumerated()), id: \.element.id) { idx, track in
+                        TrackRowView(track: track) {
+                            player.playQueue(player.likedTracks, startAt: idx)
+                        }
+                        .listRowBackground(Color.white.opacity(0.06))
+                        .swipeActions(edge: .trailing) {
+                            Button("Bỏ thích", role: .destructive) {
+                                Task { await player.toggleLike(track) }
+                            }
+                        }
+                    }
+                }
+            } else {
+                ContentUnavailableView(
+                    "Chưa có bài hát đã thích",
+                    systemImage: "heart",
+                    description: Text("Bấm nút tim hoặc vuốt bài hát trong hàng chờ để lưu vào Bài hát đã thích.")
+                )
+                .listRowBackground(Color.clear)
+            }
+        }
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+        .aeriBackdrop()
+        .navigationTitle("Bài hát đã thích")
     }
 }
 

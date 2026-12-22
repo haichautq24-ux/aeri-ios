@@ -51,7 +51,7 @@ final class SessionStore {
         let remoteLiked = (await likedTask)?.tracks ?? []
 
         if !remoteLiked.isEmpty {
-            AudioPlayerManager.shared.syncLikedTrackIds(remoteLiked.map(\.id))
+            AudioPlayerManager.shared.syncLikedTracks(remoteLiked)
         }
         if !remoteHistory.isEmpty || !remoteLiked.isEmpty {
             ListeningHistoryStore.shared.importAccountHistory(

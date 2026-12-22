@@ -19,6 +19,7 @@ final class AudioPlayerManager {
     private(set) var repeatMode: RepeatMode = .off
     private(set) var currentLyrics: LyricsResult?
     private(set) var isLoadingLyrics: Bool = false
+    private(set) var likedTracks: [Track] = []
     private(set) var likedTrackIds: Set<String> = []
     private(set) var dislikedTrackIds: Set<String> = []
     private(set) var sleepTimerRemainingSeconds: Int?
@@ -73,6 +74,7 @@ final class AudioPlayerManager {
         installTimeObserver()
         observeInterruptions()
         observeAppLifecycle()
+        loadLikedTracks()
         restoreSavedPlaybackIfEnabled()
     }
 
@@ -275,6 +277,49 @@ final class AudioPlayerManager {
         if let activeId, let newIdx = queue.firstIndex(where: { $0.id == activeId }) {
             currentIndex = newIdx
         }
+        persistPlaybackState()
+    }
+
+    /// Moves a single track inside the queue (used by live long-press drag reordering)
+    /// while keeping `currentIndex` accurately pinned to the playing song.
+    func moveQueueItem(from sourceIndex: Int, to destinationIndex: Int) {
+        guard let result = Self.queueAfterMoving(
+            queue: queue,
+            currentIndex: currentIndex,
+            from: sourceIndex,
+            to: destinationIndex
+        ) else { return }
+        queue = result.queue
+        currentIndex = result.currentIndex
+        persistPlaybackState()
+    }
+
+    nonisolated static func queueAfterMoving(
+        queue: [Track],
+        currentIndex: Int,
+        from sourceIndex: Int,
+        to destinationIndex: Int
+    ) -> (queue: [Track], currentIndex: Int)? {
+        guard sourceIndex >= 0, sourceIndex < queue.count,
+              destinationIndex >= 0, destinationIndex < queue.count,
+              sourceIndex != destinationIndex else {
+            return nil
+        }
+        var copy = queue
+        let moved = copy.remove(at: sourceIndex)
+        copy.insert(moved, at: destinationIndex)
+
+        let newCurrent: Int
+        if sourceIndex == currentIndex {
+            newCurrent = destinationIndex
+        } else if sourceIndex < currentIndex && destinationIndex >= currentIndex {
+            newCurrent = currentIndex - 1
+        } else if sourceIndex > currentIndex && destinationIndex <= currentIndex {
+            newCurrent = currentIndex + 1
+        } else {
+            newCurrent = currentIndex
+        }
+        return (copy, newCurrent)
     }
 
     func togglePlayPause() {
@@ -387,10 +432,44 @@ final class AudioPlayerManager {
         repeatMode = repeatMode.next
     }
 
-    // MARK: - Like / Dislike
+    // MARK: - Like / Dislike (persisted locally + synced to YouTube Music when signed in)
+
+    private var likedTracksFileURL: URL {
+        let fm = FileManager.default
+        let appSupport = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first ?? fm.temporaryDirectory
+        let dir = appSupport.appendingPathComponent("Aeri", isDirectory: true)
+        try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir.appendingPathComponent("liked_tracks.json")
+    }
+
+    private func loadLikedTracks() {
+        guard let data = try? Data(contentsOf: likedTracksFileURL),
+              let decoded = try? JSONDecoder().decode([Track].self, from: data) else {
+            return
+        }
+        likedTracks = decoded
+        likedTrackIds = Set(decoded.map(\.id))
+    }
+
+    private func saveLikedTracks() {
+        let snapshot = likedTracks
+        let targetURL = likedTracksFileURL
+        Task.detached(priority: .utility) {
+            if let data = try? JSONEncoder().encode(snapshot) {
+                try? data.write(to: targetURL, options: .atomic)
+            }
+        }
+    }
 
     func syncLikedTrackIds(_ ids: [String]) {
         likedTrackIds.formUnion(ids)
+    }
+
+    func syncLikedTracks(_ tracks: [Track]) {
+        let merged = RecommendationEngine.deduplicateTracks(likedTracks + tracks)
+        likedTracks = merged
+        likedTrackIds = Set(merged.map(\.id))
+        saveLikedTracks()
     }
 
     func toggleLike(_ track: Track) async {
@@ -398,14 +477,17 @@ final class AudioPlayerManager {
         if willLike {
             likedTrackIds.insert(track.id)
             dislikedTrackIds.remove(track.id)
+            likedTracks.removeAll { $0.id == track.id }
+            likedTracks.insert(track, at: 0)
         } else {
             likedTrackIds.remove(track.id)
+            likedTracks.removeAll { $0.id == track.id }
         }
-        do {
-            try await InnerTubeClient.shared.setLike(videoId: track.id, liked: willLike)
-        } catch {
-            if willLike { likedTrackIds.remove(track.id) } else { likedTrackIds.insert(track.id) }
-            playbackError = error.localizedDescription
+        saveLikedTracks()
+
+        // Sync to YouTube Music in background when signed in without reverting local Liked Songs
+        if SessionStore.shared.isSignedIn {
+            try? await InnerTubeClient.shared.setLike(videoId: track.id, liked: willLike)
         }
     }
 

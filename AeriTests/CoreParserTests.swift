@@ -534,9 +534,17 @@ final class CoreParserTests: XCTestCase {
         XCTAssertEqual(restored.queue.map(\.id), ["q0", "q1", "q2", "q3"])
         XCTAssertEqual(restored.currentIndex, 2)
 
-        // 5. Sequential swipe button reveal helper stays clamped within 0...1
-        XCTAssertEqual(InlineQueueView.buttonRevealProgress(revealWidth: 0, startAt: 10, fullAt: 70), 0.0, accuracy: 0.001)
-        XCTAssertEqual(InlineQueueView.buttonRevealProgress(revealWidth: 40, startAt: 10, fullAt: 70), 0.5, accuracy: 0.001)
-        XCTAssertEqual(InlineQueueView.buttonRevealProgress(revealWidth: 120, startAt: 10, fullAt: 70), 1.0, accuracy: 0.001)
+        // 5. Drag-reorder moves item cleanly while keeping currentIndex pinned to the playing song
+        let movedDown = AudioPlayerManager.queueAfterMoving(queue: initial, currentIndex: 2, from: 0, to: 3)
+        XCTAssertEqual(movedDown?.queue.map(\.id), ["q1", "q2", "q3", "q0"])
+        XCTAssertEqual(movedDown?.currentIndex, 1) // q2 is now at index 1
+
+        let movedUp = AudioPlayerManager.queueAfterMoving(queue: initial, currentIndex: 1, from: 3, to: 0)
+        XCTAssertEqual(movedUp?.queue.map(\.id), ["q3", "q0", "q1", "q2"])
+        XCTAssertEqual(movedUp?.currentIndex, 2) // q1 is now at index 2
+
+        let movedActive = AudioPlayerManager.queueAfterMoving(queue: initial, currentIndex: 1, from: 1, to: 3)
+        XCTAssertEqual(movedActive?.queue.map(\.id), ["q0", "q2", "q3", "q1"])
+        XCTAssertEqual(movedActive?.currentIndex, 3) // q1 moved to index 3
     }
 }
