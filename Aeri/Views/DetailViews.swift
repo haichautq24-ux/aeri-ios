@@ -278,9 +278,8 @@ struct ArtistDetailView: View {
                         let visibleTopSongs = showAllTopSongs
                             ? artist.topSongs
                             : Array(artist.topSongs.prefix(previewSongLimit))
-                        let hasMoreSongs = artist.topSongs.count > previewSongLimit
 
-                        VStack(alignment: .leading, spacing: 8) {
+                        VStack(alignment: .leading, spacing: 10) {
                             HStack {
                                 Text("Bài hát nổi bật")
                                     .font(.title3.bold())
@@ -302,19 +301,19 @@ struct ArtistDetailView: View {
 
                             LazyVStack(spacing: 0) {
                                 ForEach(Array(visibleTopSongs.enumerated()), id: \.element.id) { idx, track in
-                                    TrackRowView(track: track, trackNumber: idx + 1) {
+                                    TrackRowView(track: track, trackNumber: idx + 1, showArtworkWithNumber: true) {
                                         player.playQueue(artist.topSongs, startAt: idx)
                                     }
                                     if idx < visibleTopSongs.count - 1 {
-                                        Divider().background(.white.opacity(0.1)).padding(.leading, 36)
+                                        Divider().background(.white.opacity(0.1)).padding(.leading, 88)
                                     }
                                 }
                             }
                             .padding(.horizontal)
 
-                            if hasMoreSongs {
+                            if artist.topSongs.count > previewSongLimit {
                                 Button {
-                                    withAnimation(.spring(response: 0.38, dampingFraction: 0.86)) {
+                                    withAnimation(.spring(response: 0.36, dampingFraction: 0.86)) {
                                         showAllTopSongs.toggle()
                                     }
                                 } label: {
@@ -331,7 +330,7 @@ struct ArtistDetailView: View {
                                 }
                                 .buttonStyle(.plain)
                                 .padding(.horizontal)
-                                .padding(.top, 4)
+                                .padding(.top, 2)
                             }
                         }
                     }

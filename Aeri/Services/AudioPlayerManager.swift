@@ -178,11 +178,6 @@ final class AudioPlayerManager {
         startCurrentTrack()
     }
 
-    struct RemovedQueueItem: Sendable {
-        let track: Track
-        let originalIndex: Int
-    }
-
     func removeFromQueue(at offsets: IndexSet) {
         for idx in offsets.sorted(by: >) {
             guard idx != currentIndex, idx < queue.count else { continue }
@@ -191,70 +186,84 @@ final class AudioPlayerManager {
         }
     }
 
-    /// Removes a non-playing track at `index` and returns a snapshot so the Undo toast can restore it verbatim.
+    /// Removes a single non-active track from the queue and returns it with its original index for Undo.
     @discardableResult
-    func removeTrackFromQueue(at index: Int) -> RemovedQueueItem? {
-        guard let result = Self.removedQueueState(queue: queue, currentIndex: currentIndex, removeAt: index) else {
+    func removeTrackFromQueue(at index: Int) -> (track: Track, originalIndex: Int)? {
+        guard let result = Self.queueAfterRemoving(queue: queue, currentIndex: currentIndex, removeIndex: index) else {
             return nil
         }
         queue = result.queue
         currentIndex = result.currentIndex
-        return result.removed
+        persistPlaybackState()
+        ensureInfiniteQueueIfNeeded()
+        return (result.removed, index)
     }
 
-    /// Restores a previously deleted track back to its exact original index in the queue.
-    func restoreRemovedQueueItem(_ item: RemovedQueueItem) {
-        let restored = Self.restoredQueueState(queue: queue, currentIndex: currentIndex, item: item)
-        queue = restored.queue
-        currentIndex = restored.currentIndex
+    /// Restores a previously deleted track back to its exact original queue position (Undo action).
+    func restoreRemovedTrack(_ track: Track, at originalIndex: Int) {
+        let result = Self.queueAfterRestoring(
+            queue: queue,
+            currentIndex: currentIndex,
+            track: track,
+            originalIndex: originalIndex
+        )
+        queue = result.queue
+        currentIndex = result.currentIndex
+        persistPlaybackState()
     }
 
-    /// Moves an existing queue track to play immediately after the currently playing track.
-    func prioritizeNextInQueue(from index: Int) {
-        let moved = Self.prioritizedNextState(queue: queue, currentIndex: currentIndex, from: index)
-        queue = moved.queue
-        currentIndex = moved.currentIndex
+    /// Moves an existing track in the queue directly after the currently playing song (`currentIndex + 1`).
+    func prioritizeNextInQueue(at index: Int) {
+        guard let result = Self.queueAfterPrioritizingNext(
+            queue: queue,
+            currentIndex: currentIndex,
+            targetIndex: index
+        ) else { return }
+        queue = result.queue
+        currentIndex = result.currentIndex
+        persistPlaybackState()
     }
 
-    nonisolated static func removedQueueState(
+    nonisolated static func queueAfterRemoving(
         queue: [Track],
         currentIndex: Int,
-        removeAt index: Int
-    ) -> (queue: [Track], currentIndex: Int, removed: RemovedQueueItem)? {
-        guard index >= 0, index < queue.count, index != currentIndex else { return nil }
+        removeIndex: Int
+    ) -> (queue: [Track], currentIndex: Int, removed: Track)? {
+        guard removeIndex >= 0, removeIndex < queue.count, removeIndex != currentIndex else {
+            return nil
+        }
         var copy = queue
-        let track = copy.remove(at: index)
-        let newCurrent = index < currentIndex ? currentIndex - 1 : currentIndex
-        return (copy, newCurrent, RemovedQueueItem(track: track, originalIndex: index))
+        let removed = copy.remove(at: removeIndex)
+        let newCurrent = removeIndex < currentIndex ? currentIndex - 1 : currentIndex
+        return (copy, newCurrent, removed)
     }
 
-    nonisolated static func restoredQueueState(
+    nonisolated static func queueAfterRestoring(
         queue: [Track],
         currentIndex: Int,
-        item: RemovedQueueItem
+        track: Track,
+        originalIndex: Int
     ) -> (queue: [Track], currentIndex: Int) {
         var copy = queue
-        let insertIdx = max(0, min(item.originalIndex, copy.count))
-        copy.insert(item.track, at: insertIdx)
+        let insertIdx = max(0, min(originalIndex, copy.count))
+        copy.insert(track, at: insertIdx)
         let newCurrent = (currentIndex >= 0 && insertIdx <= currentIndex) ? currentIndex + 1 : currentIndex
         return (copy, newCurrent)
     }
 
-    nonisolated static func prioritizedNextState(
+    nonisolated static func queueAfterPrioritizingNext(
         queue: [Track],
         currentIndex: Int,
-        from index: Int
-    ) -> (queue: [Track], currentIndex: Int) {
-        guard currentIndex >= 0,
-              index >= 0,
-              index < queue.count,
-              index != currentIndex,
-              index != currentIndex + 1 else {
-            return (queue, currentIndex)
+        targetIndex: Int
+    ) -> (queue: [Track], currentIndex: Int)? {
+        guard currentIndex >= 0, currentIndex < queue.count,
+              targetIndex >= 0, targetIndex < queue.count,
+              targetIndex != currentIndex else {
+            return nil
         }
         var copy = queue
-        let track = copy.remove(at: index)
-        let adjustedCurrent = index < currentIndex ? currentIndex - 1 : currentIndex
+        let track = copy.remove(at: targetIndex)
+        let adjustedCurrent = targetIndex < currentIndex ? currentIndex - 1 : currentIndex
         let insertIdx = min(adjustedCurrent + 1, copy.count)
         copy.insert(track, at: insertIdx)
         return (copy, adjustedCurrent)

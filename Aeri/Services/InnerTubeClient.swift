@@ -907,7 +907,9 @@ actor InnerTubeClient {
             if let songsJson = try? await callWebRemix(endpoint: "browse", body: body, authenticated: true) {
                 let shelf = Self.findDict(in: songsJson, key: "musicPlaylistShelfRenderer")
                     ?? Self.findDict(in: songsJson, key: "musicShelfRenderer")
-                let fetched = (shelf?.array("contents") ?? []).compactMap { Self.parseListItemTrack($0) }
+                let fetched = (shelf?.array("contents") ?? []).compactMap {
+                    Self.parseListItemTrack($0, fallbackArtwork: base.thumbnailURL)
+                }
                 expandedSongs = RecommendationEngine.deduplicateTracks(expandedSongs + fetched)
             }
         }

@@ -499,28 +499,39 @@ final class CoreParserTests: XCTestCase {
         XCTAssertEqual(endpoint?.params, "ggMCCAI%3D")
     }
 
-    func testQueuePrioritizeDeleteAndUndoRestore() {
-        let tracks = (0..<5).map { Track(id: "q\($0)", title: "Song \($0)") }
+    func testQueuePrioritizeRemoveAndUndoRestore() {
+        let t0 = Track(id: "q0", title: "Zero")
+        let t1 = Track(id: "q1", title: "One")
+        let t2 = Track(id: "q2", title: "Two")
+        let t3 = Track(id: "q3", title: "Three")
+        let initial = [t0, t1, t2, t3]
 
-        // Prioritize track 4 right after currentIndex 1
-        let prioritized = AudioPlayerManager.prioritizedNextState(queue: tracks, currentIndex: 1, from: 4)
-        XCTAssertEqual(prioritized.currentIndex, 1)
-        XCTAssertEqual(prioritized.queue.map(\.id), ["q0", "q1", "q4", "q2", "q3"])
+        // 1. Prioritize t3 (index 3) next after current t1 (index 1) -> [t0, t1, t3, t2]
+        let prioritized = AudioPlayerManager.queueAfterPrioritizingNext(queue: initial, currentIndex: 1, targetIndex: 3)
+        XCTAssertEqual(prioritized?.queue.map(\.id), ["q0", "q1", "q3", "q2"])
+        XCTAssertEqual(prioritized?.currentIndex, 1)
 
-        // Delete track 0 (before currentIndex 1) -> currentIndex shifts down to 0
-        let deleted = AudioPlayerManager.removedQueueState(queue: prioritized.queue, currentIndex: 1, removeAt: 0)
-        XCTAssertNotNil(deleted)
-        XCTAssertEqual(deleted?.currentIndex, 0)
-        XCTAssertEqual(deleted?.queue.map(\.id), ["q1", "q4", "q2", "q3"])
+        // 2. Prioritize earlier track t0 (index 0) next after current t2 (index 2) -> [t1, t2, t0, t3], currentIndex = 1
+        let prioritizedBefore = AudioPlayerManager.queueAfterPrioritizingNext(queue: initial, currentIndex: 2, targetIndex: 0)
+        XCTAssertEqual(prioritizedBefore?.queue.map(\.id), ["q1", "q2", "q0", "q3"])
+        XCTAssertEqual(prioritizedBefore?.currentIndex, 1)
 
-        // Undo restore -> track 0 returns to index 0, currentIndex shifts back to 1
-        if let removed = deleted?.removed, let afterDelete = deleted?.queue, let idx = deleted?.currentIndex {
-            let restored = AudioPlayerManager.restoredQueueState(queue: afterDelete, currentIndex: idx, item: removed)
-            XCTAssertEqual(restored.currentIndex, 1)
-            XCTAssertEqual(restored.queue.map(\.id), ["q0", "q1", "q4", "q2", "q3"])
-        }
+        // 3. Cannot remove actively playing track
+        XCTAssertNil(AudioPlayerManager.queueAfterRemoving(queue: initial, currentIndex: 1, removeIndex: 1))
 
-        // Cannot delete currently playing track
-        XCTAssertNil(AudioPlayerManager.removedQueueState(queue: tracks, currentIndex: 2, removeAt: 2))
+        // 4. Remove track before current -> currentIndex shifts left, then Undo restores exact order & currentIndex
+        let removed = AudioPlayerManager.queueAfterRemoving(queue: initial, currentIndex: 2, removeIndex: 0)
+        XCTAssertEqual(removed?.queue.map(\.id), ["q1", "q2", "q3"])
+        XCTAssertEqual(removed?.currentIndex, 1)
+        XCTAssertEqual(removed?.removed.id, "q0")
+
+        let restored = AudioPlayerManager.queueAfterRestoring(
+            queue: removed!.queue,
+            currentIndex: removed!.currentIndex,
+            track: removed!.removed,
+            originalIndex: 0
+        )
+        XCTAssertEqual(restored.queue.map(\.id), ["q0", "q1", "q2", "q3"])
+        XCTAssertEqual(restored.currentIndex, 2)
     }
 }

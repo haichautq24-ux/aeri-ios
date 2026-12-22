@@ -113,6 +113,7 @@ struct TrackRowView: View {
 
     let track: Track
     var trackNumber: Int? = nil
+    var showArtworkWithNumber: Bool = false
     var compact: Bool = false
     let onTap: () -> Void
 
@@ -125,19 +126,21 @@ struct TrackRowView: View {
             HStack(spacing: 12) {
                 if let trackNumber {
                     ZStack {
-                        if isCurrent {
+                        if isCurrent && !showArtworkWithNumber {
                             Image(systemName: player.isPlaying ? "waveform" : "pause.fill")
                                 .font(.subheadline.bold())
                                 .foregroundStyle(settings.accentColor)
                                 .symbolEffect(.variableColor.iterative, isActive: player.isPlaying)
                         } else {
                             Text("\(trackNumber)")
-                                .font(.body.monospacedDigit())
-                                .foregroundStyle(.white.opacity(0.6))
+                                .font(.subheadline.monospacedDigit().weight(isCurrent ? .bold : .medium))
+                                .foregroundStyle(isCurrent ? settings.accentColor : .white.opacity(0.58))
                         }
                     }
                     .frame(width: 24, alignment: .center)
-                } else {
+                }
+
+                if trackNumber == nil || showArtworkWithNumber {
                     let imgSize: CGFloat = compact ? 44 : 48
                     ZStack {
                         ArtworkImage(url: track.highResArtworkURL ?? track.thumbnailURL, size: imgSize, cornerRadius: 7)
