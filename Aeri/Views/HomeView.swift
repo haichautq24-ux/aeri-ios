@@ -15,6 +15,8 @@ struct HomeView: View {
     @State private var isLoading = false
     @State private var isLoadingMore = false
     @State private var errorMessage: String?
+    @State private var loadedLocale: ContentLocale?
+    @State private var lastHandledSyncRevision: Int = 0
 
     var body: some View {
         ScrollView {
@@ -56,9 +58,8 @@ struct HomeView: View {
                     recentlyPlayedSection
                     featuredTrendingSection
                     autoGenreMixesSection
-                    ForEach(Array(recommendations.personalizedShelves.enumerated()), id: \.element.id) { idx, pShelf in
+                    ForEach(Array(recommendations.personalizedShelves.enumerated()), id: \.element.id) { _, pShelf in
                         personalizedTrackSection(pShelf)
-                            .aeriArrive(index: idx, rise: 14)
                     }
                 }
 
@@ -83,7 +84,6 @@ struct HomeView: View {
                 } else {
                     ForEach(Array(shelves.enumerated()), id: \.element.id) { idx, shelf in
                         shelfSection(shelf)
-                            .aeriArrive(index: min(idx, 6), rise: 16)
                             .onAppear {
                                 if idx >= shelves.count - 2 {
                                     Task { await loadMoreShelvesIfNeeded() }
@@ -109,18 +109,24 @@ struct HomeView: View {
             }
         }
         .refreshable {
-            await loadHome(params: selectedParams)
+            await loadHome(params: selectedParams, forceReload: true)
         }
         .task(id: settings.contentLocale) {
+            // Preserve loaded shelves & exact scroll position when navigating back from a playlist/artist/album!
+            guard loadedLocale != settings.contentLocale || shelves.isEmpty else { return }
             recommendations.loadForAppLaunchIfNeeded()
             async let trendingTask: Void = recommendations.loadFeaturedTrendingIfNeeded()
-            async let homeTask: Void = loadHome(params: selectedParams)
+            async let homeTask: Void = loadHome(params: selectedParams, forceReload: loadedLocale != settings.contentLocale)
             await trendingTask
             await homeTask
+            loadedLocale = settings.contentLocale
+            lastHandledSyncRevision = sessionStore.syncRevision
         }
-        .onChange(of: sessionStore.syncRevision) { _, _ in
+        .onChange(of: sessionStore.syncRevision) { _, newRevision in
+            guard newRevision != lastHandledSyncRevision else { return }
+            lastHandledSyncRevision = newRevision
             recommendations.loadForAppLaunchIfNeeded(allowIfEmpty: true)
-            Task { await loadHome(params: selectedParams) }
+            Task { await loadHome(params: selectedParams, forceReload: true) }
         }
     }
 
@@ -146,7 +152,7 @@ struct HomeView: View {
 
                 ScrollView(.horizontal, showsIndicators: false) {
                     LazyHStack(alignment: .top, spacing: 13) {
-                        ForEach(Array(items.enumerated()), id: \.element.id) { idx, item in
+                        ForEach(items) { item in
                             Group {
                                 switch item {
                                 case let .track(track):
@@ -160,7 +166,6 @@ struct HomeView: View {
                                                     size: 134,
                                                     cornerRadius: 12
                                                 )
-                                                .shadow(color: .black.opacity(0.24), radius: 8, y: 4)
 
                                                 Image(systemName: "play.fill")
                                                     .font(.caption2.bold())
@@ -192,7 +197,6 @@ struct HomeView: View {
                                                     size: 134,
                                                     cornerRadius: 12
                                                 )
-                                                .shadow(color: .black.opacity(0.24), radius: 8, y: 4)
 
                                                 LinearGradient(
                                                     colors: [.clear, .black.opacity(0.72)],
@@ -229,7 +233,6 @@ struct HomeView: View {
                                     .buttonStyle(.plain)
                                 }
                             }
-                            .aeriArrive(index: idx, rise: 12)
                         }
                     }
                     .padding(.horizontal)
@@ -262,20 +265,18 @@ struct HomeView: View {
 
                         ScrollView(.horizontal, showsIndicators: false) {
                             LazyHStack(alignment: .top, spacing: 14) {
-                                ForEach(Array(featuredPlaylists.enumerated()), id: \.element.id) { idx, mix in
+                                ForEach(Array(featuredPlaylists.enumerated()), id: \.element.id) { _, mix in
                                     NavigationLink(value: BrowseTarget.autoPlaylist(id: mix.id)) {
                                         AutoPlaylistCardTile(playlist: mix, width: 158)
                                     }
                                     .buttonStyle(.plain)
-                                    .aeriArrive(index: idx, rise: 14)
                                 }
 
-                                ForEach(Array(recommendations.chartPlaylists.prefix(6).enumerated()), id: \.element.id) { idx, card in
+                                ForEach(Array(recommendations.chartPlaylists.prefix(6).enumerated()), id: \.element.id) { _, card in
                                     NavigationLink(value: card.target) {
                                         MediaCardTile(card: card, width: 158)
                                     }
                                     .buttonStyle(.plain)
-                                    .aeriArrive(index: featuredPlaylists.count + idx, rise: 14)
                                 }
                             }
                             .padding(.horizontal)
@@ -340,12 +341,11 @@ struct HomeView: View {
 
                 ScrollView(.horizontal, showsIndicators: false) {
                     LazyHStack(alignment: .top, spacing: 14) {
-                        ForEach(Array(recommendations.autoPlaylists.enumerated()), id: \.element.id) { idx, mix in
+                        ForEach(Array(recommendations.autoPlaylists.enumerated()), id: \.element.id) { _, mix in
                             NavigationLink(value: BrowseTarget.autoPlaylist(id: mix.id)) {
                                 AutoPlaylistCardTile(playlist: mix, width: 158)
                             }
                             .buttonStyle(.plain)
-                            .aeriArrive(index: idx, rise: 14)
                         }
                     }
                     .padding(.horizontal)
@@ -427,7 +427,7 @@ struct HomeView: View {
                 if !shelf.cards.isEmpty {
                     ScrollView(.horizontal, showsIndicators: false) {
                         LazyHStack(alignment: .top, spacing: 14) {
-                            ForEach(Array(shelf.cards.enumerated()), id: \.element.id) { idx, card in
+                            ForEach(shelf.cards) { card in
                                 Group {
                                     switch card.target {
                                     case let .song(track):
@@ -444,7 +444,6 @@ struct HomeView: View {
                                         .buttonStyle(.plain)
                                     }
                                 }
-                                .aeriArrive(index: idx, rise: 14)
                             }
                         }
                         .padding(.horizontal)
@@ -458,8 +457,8 @@ struct HomeView: View {
         }
     }
 
-    private func loadHome(params: String?) async {
-        if params == nil, shelves.isEmpty, let preloaded = startup.consumePreloadedHomeFeed() {
+    private func loadHome(params: String?, forceReload: Bool = false) async {
+        if !forceReload, params == nil, shelves.isEmpty, let preloaded = startup.consumePreloadedHomeFeed() {
             chips = preloaded.chips
             shelves = preloaded.shelves
             continuationToken = preloaded.continuation

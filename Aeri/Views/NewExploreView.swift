@@ -12,6 +12,7 @@ struct NewExploreView: View {
     @State private var moodGroups: [MoodGroup] = []
     @State private var isLoading = false
     @State private var errorMessage: String?
+    @State private var loadedLocale: ContentLocale?
 
     private let moodColumns = [
         GridItem(.flexible(), spacing: 10),
@@ -118,10 +119,9 @@ struct NewExploreView: View {
                                 .padding(.horizontal)
 
                             LazyVGrid(columns: moodColumns, spacing: 10) {
-                                ForEach(Array(group.moods.enumerated()), id: \.element.id) { idx, mood in
+                                ForEach(group.moods) { mood in
                                     NavigationLink(value: BrowseTarget.mood(title: mood.title, params: mood.params)) {
                                         MoodStripeCard(mood: mood)
-                                            .aeriArrive(index: idx, rise: 12)
                                     }
                                     .buttonStyle(.plain)
                                 }
@@ -163,10 +163,14 @@ struct NewExploreView: View {
             }
         }
         .refreshable {
-            await loadAll()
+            await loadAll(forceTrending: true)
+            loadedLocale = settings.contentLocale
         }
         .task(id: settings.contentLocale) {
-            await loadAll()
+            // Keep loaded Explore content & scroll position intact when popping back from detail screens
+            guard loadedLocale != settings.contentLocale || (charts == nil && moodGroups.isEmpty) else { return }
+            await loadAll(forceTrending: loadedLocale != settings.contentLocale)
+            loadedLocale = settings.contentLocale
         }
     }
 

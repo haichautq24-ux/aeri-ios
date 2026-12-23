@@ -101,8 +101,10 @@ struct SearchView: View {
                     .padding(.top, 50)
                 }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.vertical, 12)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .aeriBackdrop()
         .navigationTitle("Tìm kiếm")
         .toolbar {
@@ -130,8 +132,10 @@ struct SearchView: View {
                     Text("Đang tìm bài hát phù hợp...")
                         .font(.subheadline)
                         .foregroundStyle(.white.opacity(0.72))
+                    Spacer()
                 }
                 .padding(.horizontal)
+                .padding(.top, 8)
             }
 
             // Instant playable songs — tap to play immediately without finishing typing!

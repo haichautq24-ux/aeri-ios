@@ -1,9 +1,8 @@
 import SwiftUI
 
-/// Full-screen edge-to-edge color-wash backdrop paired with an iOS 26 Liquid Glass frosted veil,
-/// automatically synced to the playing song's cover art.
-/// Completely static between track changes (crossfades smoothly only on `artRevision`) so scrolling
-/// and 120fps Karaoke stay buttery-smooth with zero continuous GPU shader overhead.
+/// Full-screen edge-to-edge color-wash backdrop synced to the playing song's cover art.
+/// Uses a pre-blurred 120x120 CoreImage texture rasterized into a single Metal layer (`.drawingGroup()`)
+/// with zero live per-frame Gaussian blur or material re-sampling so scrolling stays locked at 120fps.
 struct AmbientBackdropView: View {
     @Environment(AudioPlayerManager.self) private var player
     @Environment(SettingsStore.self) private var settings
@@ -17,13 +16,13 @@ struct AmbientBackdropView: View {
     var body: some View {
         ZStack {
             if settings.themeStyle == .oledDark {
-                Color.black.ignoresSafeArea()
+                Color.black
             } else {
                 let primary = resolvedPrimary
                 let secondary = resolvedSecondary
                 let accent = resolvedAccent
 
-                // 1. Base edge-to-edge diagonal color wash filling the entire screen
+                // 1. Base edge-to-edge diagonal color wash
                 LinearGradient(
                     colors: [
                         primary,
@@ -33,72 +32,64 @@ struct AmbientBackdropView: View {
                     startPoint: .topLeading,
                     endPoint: .bottomTrailing
                 )
-                .ignoresSafeArea()
 
-                // 2. Full-screen blurred cover art color bleed when a song is loaded
-                if settings.animatedAmbientBackground, let cover = player.currentCoverImage {
-                    GeometryReader { geo in
-                        Image(uiImage: cover)
-                            .resizable()
-                            .scaledToFill()
-                            .frame(width: geo.size.width * 1.25, height: geo.size.height * 1.25)
-                            .position(x: geo.size.width / 2, y: geo.size.height / 2)
-                            .saturation(isNowPlaying ? 1.55 : 1.45)
-                            .brightness(isNowPlaying ? -0.06 : -0.10)
-                            .blur(radius: isNowPlaying ? 84 : 92)
-                            .opacity(isNowPlaying ? 0.88 : 0.72)
-                    }
-                    .clipped()
-                    .ignoresSafeArea()
-                    .id(player.artRevision)
-                    .transition(.opacity)
+                // 2. Pre-blurred cover art wash (computed once off-main-thread per track change — 0ms blur cost during 120Hz scroll)
+                if settings.animatedAmbientBackground, let blurred = player.processedArt?.blurredBackdrop {
+                    Color.clear
+                        .overlay {
+                            Image(uiImage: blurred)
+                                .resizable()
+                                .interpolation(.high)
+                                .scaledToFill()
+                                .opacity(isNowPlaying ? 0.86 : 0.72)
+                        }
+                        .clipped()
+                        .id(player.artRevision)
+                        .transition(.opacity)
                 }
 
-                // 3. Multi-point full-screen color bloom for lush edge-to-edge depth
+                // 3. Multi-point edge-to-edge depth glow
                 RadialGradient(
                     colors: [
-                        accent.opacity(isNowPlaying ? 0.42 : 0.34),
-                        primary.opacity(isNowPlaying ? 0.22 : 0.18),
+                        accent.opacity(isNowPlaying ? 0.38 : 0.30),
+                        primary.opacity(isNowPlaying ? 0.18 : 0.14),
                         .clear
                     ],
                     center: .topTrailing,
                     startRadius: 20,
                     endRadius: 560
                 )
-                .ignoresSafeArea()
 
                 RadialGradient(
                     colors: [
-                        secondary.opacity(isNowPlaying ? 0.55 : 0.46),
+                        secondary.opacity(isNowPlaying ? 0.50 : 0.42),
                         .clear
                     ],
                     center: .bottomLeading,
                     startRadius: 20,
                     endRadius: 520
                 )
-                .ignoresSafeArea()
 
-                // 4. Frosted Liquid Glass veil (translucent material + soft top specular sheen)
-                Rectangle()
-                    .fill(.ultraThinMaterial)
-                    .opacity(isNowPlaying ? 0.46 : 0.62)
-                    .ignoresSafeArea()
-
+                // 4. Lightweight frosted glass tone veil (pre-composited into the same Metal layer — no live blur pass)
                 LinearGradient(
                     stops: [
-                        .init(color: .white.opacity(isNowPlaying ? 0.08 : 0.06), location: 0.0),
-                        .init(color: .clear, location: 0.26),
-                        .init(color: .black.opacity(isNowPlaying ? 0.24 : 0.34), location: 0.72),
-                        .init(color: .black.opacity(isNowPlaying ? 0.48 : 0.52), location: 1.0)
+                        .init(color: .white.opacity(isNowPlaying ? 0.10 : 0.08), location: 0.0),
+                        .init(color: .black.opacity(isNowPlaying ? 0.16 : 0.26), location: 0.32),
+                        .init(color: .black.opacity(isNowPlaying ? 0.34 : 0.44), location: 0.74),
+                        .init(color: .black.opacity(isNowPlaying ? 0.56 : 0.60), location: 1.0)
                     ],
                     startPoint: .top,
                     endPoint: .bottom
                 )
-                .ignoresSafeArea()
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .clipped()
+        .drawingGroup()
+        .ignoresSafeArea()
+        .allowsHitTesting(false)
         .animation(
-            settings.reduceAnimations ? nil : .easeInOut(duration: 0.65),
+            settings.reduceAnimations ? nil : .easeInOut(duration: 0.55),
             value: player.artRevision
         )
     }
@@ -127,9 +118,10 @@ struct AmbientBackdropView: View {
 
 extension View {
     func aeriBackdrop(isNowPlaying: Bool = false) -> some View {
-        background {
-            AmbientBackdropView(isNowPlaying: isNowPlaying)
-        }
+        frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background {
+                AmbientBackdropView(isNowPlaying: isNowPlaying)
+            }
     }
 
     /// Native iOS 26 Liquid Glass surface synced with optional accent tint and tactile interactivity.

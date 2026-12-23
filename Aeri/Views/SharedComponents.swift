@@ -8,21 +8,22 @@ struct ArtworkImage: View {
     var cornerRadius: CGFloat = 10
     var isCircle: Bool = false
 
+    @State private var loadedImage: UIImage?
+    @State private var loadedURL: URL?
+
     var body: some View {
+        // Synchronous NSCache lookup on frame 0 eliminates placeholder flicker & JPEG re-decode during 120fps scrolling
+        let displayImage: UIImage? = {
+            if let loadedImage, loadedURL == url { return loadedImage }
+            if let url { return ImageCache.shared.cachedImage(for: url) }
+            return nil
+        }()
+
         Group {
-            if let url {
-                AsyncImage(url: url) { phase in
-                    switch phase {
-                    case let .success(image):
-                        image
-                            .resizable()
-                            .scaledToFill()
-                    case .failure, .empty:
-                        placeholder
-                    @unknown default:
-                        placeholder
-                    }
-                }
+            if let displayImage {
+                Image(uiImage: displayImage)
+                    .resizable()
+                    .scaledToFill()
             } else {
                 placeholder
             }
@@ -36,6 +37,22 @@ struct ArtworkImage: View {
             } else {
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                     .strokeBorder(.white.opacity(0.1), lineWidth: 0.5)
+            }
+        }
+        .task(id: url) {
+            guard let url else {
+                loadedImage = nil
+                loadedURL = nil
+                return
+            }
+            if let cached = ImageCache.shared.cachedImage(for: url) {
+                loadedImage = cached
+                loadedURL = url
+                return
+            }
+            if let fetched = await ImageCache.shared.loadImage(from: url), !Task.isCancelled {
+                loadedImage = fetched
+                loadedURL = url
             }
         }
     }
@@ -304,7 +321,6 @@ struct MediaCardTile: View {
                 cornerRadius: 12,
                 isCircle: card.isRound
             )
-            .shadow(color: .black.opacity(0.24), radius: 8, y: 4)
 
             VStack(alignment: card.isRound ? .center : .leading, spacing: 2) {
                 Text(card.title)
@@ -429,7 +445,6 @@ struct AutoPlaylistCardTile: View {
                 RoundedRectangle(cornerRadius: 14, style: .continuous)
                     .strokeBorder(.white.opacity(0.14), lineWidth: 0.6)
             }
-            .shadow(color: .black.opacity(0.28), radius: 10, y: 5)
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(playlist.title)

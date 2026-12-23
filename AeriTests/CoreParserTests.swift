@@ -1,3 +1,4 @@
+import UIKit
 import XCTest
 @testable import Aeri
 
@@ -664,5 +665,16 @@ final class CoreParserTests: XCTestCase {
         // Never 2 songs by the same artist back-to-back when another artist is available
         XCTAssertEqual(curated.count, 3)
         XCTAssertEqual(curated[1].artists.first?.name, "Noo Phước Thịnh")
+    }
+
+    func testImageCacheStoresAndRetrievesSynchronously() {
+        let url = URL(string: "https://example.com/vybe-test-cover.jpg")!
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: 16, height: 16))
+        let img = renderer.image { ctx in
+            UIColor.systemBlue.setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: 16, height: 16))
+        }
+        ImageCache.shared.store(img, for: url)
+        XCTAssertNotNil(ImageCache.shared.cachedImage(for: url))
     }
 }

@@ -1,17 +1,21 @@
 import CoreGraphics
+import CoreImage
 import Foundation
 import SwiftUI
 import UIKit
 
-/// Extracted dark atmospheric gradient palette & readable accent color from the current song's cover art.
-struct ProcessedArt: Sendable {
+/// Extracted dark atmospheric gradient palette, readable accent color, and pre-blurred GPU backdrop
+/// from the current song's cover art (computed once off-main-thread per track change for 120fps scrolling).
+struct ProcessedArt: @unchecked Sendable {
     let primaryColor: Color
     let secondaryColor: Color
     let accentColor: Color
     let brightness: Float
+    let blurredBackdrop: UIImage?
 }
 
 enum ArtProcessor {
+    private static let ciContext = CIContext(options: [.useSoftwareRenderer: false])
     private static let sampleSize = 48
     private static let vividScoreThreshold: Float = 0.05
     private static let vividMinShare: Float = 0.015
@@ -58,13 +62,50 @@ enum ArtProcessor {
         let liftedAccent = liftReadableAccent(palette.accent, colourfulness: palette.colourfulness)
         let richPrimary = makeDarkWash(palette.accent, targetMaxLuma: 102.0, colourfulness: palette.colourfulness)
         let richSecondary = makeDarkWash(palette.secondary, targetMaxLuma: 76.0, colourfulness: palette.colourfulness)
+        let blurredBackdrop = makePreblurredBackdrop(from: cropped)
 
         return ProcessedArt(
             primaryColor: rgbColor(richPrimary),
             secondaryColor: rgbColor(richSecondary),
             accentColor: rgbColor(liftedAccent),
-            brightness: brightness
+            brightness: brightness,
+            blurredBackdrop: blurredBackdrop
         )
+    }
+
+    /// Generates a silky pre-blurred 120x120 atmospheric wash bitmap off the main thread once per song.
+    /// Stretching this tiny pre-blurred texture replaces expensive per-frame 92pt live SwiftUI Gaussian blur
+    /// behind scrolling views so scrolling stays locked at 120fps.
+    private static func makePreblurredBackdrop(from cgImage: CGImage) -> UIImage? {
+        let targetSide = 120
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        guard let ctx = CGContext(
+            data: nil,
+            width: targetSide,
+            height: targetSide,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { return nil }
+        ctx.interpolationQuality = .high
+        ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: targetSide, height: targetSide))
+        guard let tiny = ctx.makeImage() else { return nil }
+
+        let ciInput = CIImage(cgImage: tiny).clampedToExtent()
+        let extent = CGRect(x: 0, y: 0, width: targetSide, height: targetSide)
+
+        let saturated = ciInput.applyingFilter("CIColorControls", parameters: [
+            kCIInputSaturationKey: 1.52,
+            kCIInputBrightnessKey: -0.08
+        ])
+        let blurred = saturated.applyingFilter("CIGaussianBlur", parameters: [
+            kCIInputRadiusKey: 18.0
+        ])
+        guard let outputCG = ciContext.createCGImage(blurred, from: extent) else {
+            return UIImage(cgImage: tiny)
+        }
+        return UIImage(cgImage: outputCG)
     }
 
     /// 12-hue-bin vividness scorer returning the top primary and secondary colors from cover pixels.

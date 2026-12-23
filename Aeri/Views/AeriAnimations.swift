@@ -45,8 +45,7 @@ struct CrossfadingCoverView: View {
         }
         .task(id: url) {
             guard let url, url != loadedURL else { return }
-            guard let (data, _) = try? await URLSession.shared.data(from: url),
-                  let image = UIImage(data: data),
+            guard let image = await ImageCache.shared.loadImage(from: url),
                   !Task.isCancelled else {
                 return
             }
@@ -59,7 +58,7 @@ struct CrossfadingCoverView: View {
                 previousImage = shownImage
                 shownImage = image
                 topOpacity = 0.0
-                let fadeSecs = 0.5 / max(settings.animationSpeed, 0.25)
+                let fadeSecs = 0.42 / max(settings.animationSpeed, 0.25)
                 withAnimation(.easeInOut(duration: fadeSecs)) {
                     topOpacity = 1.0
                 }

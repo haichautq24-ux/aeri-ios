@@ -13,6 +13,7 @@ struct LibraryView: View {
     @State private var albums: [MediaCard] = []
     @State private var artists: [MediaCard] = []
     @State private var isLoading = false
+    @State private var hasLoadedRemote = false
 
     private let gridColumns = [
         GridItem(.flexible(), spacing: 14),
@@ -206,11 +207,14 @@ struct LibraryView: View {
         }
         .task(id: sessionStore.isSignedIn) {
             if sessionStore.isSignedIn {
+                guard !hasLoadedRemote else { return }
                 await loadLibrary()
+                hasLoadedRemote = true
             } else {
                 playlists = []
                 albums = []
                 artists = []
+                hasLoadedRemote = false
             }
         }
     }
