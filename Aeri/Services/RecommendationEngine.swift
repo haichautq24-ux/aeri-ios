@@ -97,8 +97,9 @@ final class RecommendationEngine {
         }
         buildTask?.cancel()
         hasGeneratedForCurrentLaunch = true
-        let task = Task { [weak self] in
-            await self?.buildRecommendations()
+        let task = Task<Void, Never> { [weak self] in
+            guard let self else { return }
+            await self.buildRecommendations()
         }
         buildTask = task
         await task.value
