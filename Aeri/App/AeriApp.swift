@@ -6,76 +6,88 @@ import SwiftUI
 final class SessionStore {
     static let shared = SessionStore()
 
-    private(set) var session: SpotifySession?
+    private(set) var session: GoogleSession?
     private(set) var isSyncingAccount: Bool = false
     private(set) var syncRevision: Int = 0
     private(set) var importedHistoryCount: Int = 0
 
     var isSignedIn: Bool {
-        session?.hasValidAuth == true
+        session?.hasAuthCookie == true
     }
 
     init() {
-        self.session = KeychainStore.loadSpotifySession()
+        self.session = KeychainStore.loadSession()
     }
 
-    func completeSignIn(session newSession: SpotifySession) async {
-        await SpotifyClient.shared.setSession(newSession)
+    func completeSignIn(payload: YouTubeLoginPayload) async {
+        let newSession = GoogleSession(
+            cookie: payload.cookie,
+            accountName: payload.accountName,
+            accountAvatarURL: payload.avatarURL
+        )
+        await InnerTubeClient.shared.setSession(newSession)
         self.session = newSession
-        await syncAccountData()
-        await RecommendationEngine.shared.loadFeaturedTrendingIfNeeded(force: true)
+        await syncAccountData(forceRefreshRecommendations: true)
     }
 
-    /// Refreshes Spotify profile (avatar + name + market) and imports Recently Played, Top Tracks & Liked Songs.
-    func syncAccountData() async {
-        guard var active = session, active.hasValidAuth else { return }
+    /// Ensures existing signed-in sessions automatically populate the YouTube profile photo
+    /// in the top-right toolbar if it was missing previously.
+    func refreshAvatarIfMissing() async {
+        guard var active = session, active.hasAuthCookie, active.accountAvatarURL == nil, !isSyncingAccount else { return }
+        if let info = try? await InnerTubeClient.shared.fetchAccountInfo() {
+            if let name = info.name, !name.isEmpty { active.accountName = name }
+            if let avatar = info.avatarURL { active.accountAvatarURL = avatar }
+            await InnerTubeClient.shared.setSession(active)
+            self.session = active
+        }
+    }
+
+    /// Refreshes YouTube avatar + account name and extracts YouTube Watch History & Liked Songs.
+    /// When `forceRefreshRecommendations` is true (right after login or manual sync), immediately
+    /// regenerates Spotify-style YouTube Music recommendation playlists & Home shelves.
+    func syncAccountData(forceRefreshRecommendations: Bool = false) async {
+        guard var active = session, active.hasAuthCookie else { return }
         isSyncingAccount = true
         defer { isSyncingAccount = false }
 
-        async let profileTask = try? SpotifyClient.shared.fetchProfile()
-        async let recentTask = try? SpotifyClient.shared.fetchRecentlyPlayed(limit: 50)
-        async let topTask = try? SpotifyClient.shared.fetchTopTracks(timeRange: "short_term", limit: 30)
-        async let likedTask = try? SpotifyClient.shared.fetchLikedSongs(limit: 50)
+        async let infoTask = try? InnerTubeClient.shared.fetchAccountInfo()
+        async let historyTask = try? InnerTubeClient.shared.fetchAccountHistory()
+        async let likedTask = try? InnerTubeClient.shared.fetchLikedSongs()
 
-        if let profile = await profileTask {
-            if let name = profile.name, !name.isEmpty {
+        if let info = await infoTask {
+            if let name = info.name, !name.isEmpty {
                 active.accountName = name
             }
-            if let avatar = profile.avatarURL {
+            if let avatar = info.avatarURL {
                 active.accountAvatarURL = avatar
             }
-            if let market = profile.market, !market.isEmpty {
-                active.market = market
-            }
-            if let product = profile.product, !product.isEmpty {
-                active.product = product
-            }
-            await SpotifyClient.shared.setSession(active)
+            await InnerTubeClient.shared.setSession(active)
             self.session = active
         }
 
-        let recentTracks = await recentTask ?? []
-        let topTracks = await topTask ?? []
-        let remoteLiked = await likedTask ?? []
-        let combinedHistory = RecommendationEngine.deduplicateTracks(recentTracks + topTracks)
+        let remoteHistory = await historyTask ?? []
+        let remoteLiked = (await likedTask)?.tracks ?? []
 
         if !remoteLiked.isEmpty {
             AudioPlayerManager.shared.syncLikedTracks(remoteLiked)
         }
-        if !combinedHistory.isEmpty || !remoteLiked.isEmpty {
+        if !remoteHistory.isEmpty || !remoteLiked.isEmpty {
             ListeningHistoryStore.shared.importAccountHistory(
-                historyTracks: combinedHistory,
+                historyTracks: remoteHistory,
                 likedTracks: remoteLiked
             )
-            importedHistoryCount = combinedHistory.count
-            // Rebuild recommendations when logging into Spotify so Spotify tracks & albums appear right away
-            RecommendationEngine.shared.loadForAppLaunchIfNeeded(allowIfEmpty: true)
+            importedHistoryCount = remoteHistory.count
+            if forceRefreshRecommendations {
+                await RecommendationEngine.shared.refreshNowFromHistory()
+            } else {
+                RecommendationEngine.shared.loadForAppLaunchIfNeeded(allowIfEmpty: true)
+            }
         }
         syncRevision += 1
     }
 
     func signOut() async {
-        await SpotifyClient.shared.signOut()
+        await InnerTubeClient.shared.signOut()
         self.session = nil
         self.importedHistoryCount = 0
         syncRevision += 1

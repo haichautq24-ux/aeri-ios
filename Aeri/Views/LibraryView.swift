@@ -196,10 +196,10 @@ struct LibraryView: View {
             await loadLibrary()
         }
         .sheet(isPresented: $showLoginSheet) {
-            SpotifyLoginView { spotifySession in
+            GoogleLoginView { payload in
                 showLoginSheet = false
                 Task {
-                    await sessionStore.completeSignIn(session: spotifySession)
+                    await sessionStore.completeSignIn(payload: payload)
                     await loadLibrary()
                 }
             }
@@ -243,23 +243,22 @@ struct LibraryView: View {
 
     private var signInPromptCard: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Đồng bộ Thư viện Spotify")
+            Text("Đồng bộ Tài khoản YouTube")
                 .font(.headline)
                 .foregroundStyle(.white)
-            Text("Đăng nhập Spotify để đồng bộ Playlist, Bài hát đã thích, Đĩa nhạc, Nghệ sĩ theo dõi và kích hoạt thuật toán đề xuất nhạc & album từ Spotify.")
+            Text("Đăng nhập YouTube để đồng bộ ảnh đại diện, trích xuất lịch sử xem và tự động đề xuất nhạc chuẩn gu ngay lập tức.")
                 .font(.subheadline)
                 .foregroundStyle(.white.opacity(0.72))
             Button {
                 showLoginSheet = true
             } label: {
-                Text("Đăng nhập bằng Spotify")
+                Text("Đăng nhập với YouTube")
                     .font(.headline)
-                    .foregroundStyle(.black)
                     .frame(maxWidth: .infinity)
-                    .padding(.vertical, 10)
-                    .background(Color(red: 0.114, green: 0.725, blue: 0.329), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .padding(.vertical, 8)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.borderedProminent)
+            .tint(settings.accentColor)
         }
         .padding(16)
         .background(.white.opacity(0.1), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
@@ -268,9 +267,9 @@ struct LibraryView: View {
     private func loadLibrary() async {
         guard sessionStore.isSignedIn else { return }
         isLoading = true
-        async let p = try? SpotifyClient.shared.fetchSavedPlaylists()
-        async let a = try? SpotifyClient.shared.fetchSavedAlbums()
-        async let ar = try? SpotifyClient.shared.fetchFollowedArtists()
+        async let p = try? InnerTubeClient.shared.fetchSavedPlaylists()
+        async let a = try? InnerTubeClient.shared.fetchSavedAlbums()
+        async let ar = try? InnerTubeClient.shared.fetchSubscribedArtists()
 
         playlists = await p ?? []
         albums = await a ?? []

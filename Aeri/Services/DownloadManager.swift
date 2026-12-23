@@ -48,13 +48,7 @@ final class DownloadManager {
         lastError = nil
 
         do {
-            let streamVideoId: String
-            if SpotifyClient.isSpotifyId(track.id) {
-                streamVideoId = try await SpotifyClient.shared.resolveAudioVideoId(for: track)
-            } else {
-                streamVideoId = track.id
-            }
-            let source = try await InnerTubeClient.shared.resolveDownloadableAAC(videoId: streamVideoId)
+            let source = try await InnerTubeClient.shared.resolveDownloadableAAC(videoId: track.id)
             var request = URLRequest(url: source.url)
             request.setValue(source.userAgent, forHTTPHeaderField: "User-Agent")
 
@@ -65,8 +59,7 @@ final class DownloadManager {
                 throw InnerTubeError.httpError(status: status, message: "Audio download failed")
             }
 
-            let safeBase = track.id.replacingOccurrences(of: ":", with: "_")
-            let fileName = "\(safeBase).m4a"
+            let fileName = "\(track.id).m4a"
             let destination = downloadsDir.appendingPathComponent(fileName)
             if fileManager.fileExists(atPath: destination.path) {
                 try? fileManager.removeItem(at: destination)

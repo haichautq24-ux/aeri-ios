@@ -600,25 +600,6 @@ struct GoogleSession: Codable, Sendable {
     }
 }
 
-struct SpotifySession: Codable, Sendable {
-    var clientId: String
-    var accessToken: String
-    var refreshToken: String?
-    var expiresAt: Date
-    var accountName: String?
-    var accountAvatarURL: URL?
-    var market: String?
-    var product: String?
-
-    var isExpired: Bool {
-        Date().addingTimeInterval(90) >= expiresAt
-    }
-
-    var hasValidAuth: Bool {
-        !accessToken.isEmpty && !clientId.isEmpty
-    }
-}
-
 struct DownloadedTrack: Identifiable, Codable, Hashable, Sendable {
     var id: String { track.id }
     let track: Track
@@ -764,13 +745,39 @@ enum EQPreset: String, CaseIterable, Identifiable, Codable {
 }
 
 extension URL {
+    static func normalizedHTTPS(_ raw: String) -> URL? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if trimmed.hasPrefix("//") {
+            return URL(string: "https:\(trimmed)")
+        }
+        return URL(string: trimmed)
+    }
+
     /// Mirrors `ytm-rs/src/model.rs:sized` so artwork is crisp without pulling massive originals.
     static func sizedYouTubeThumbnail(_ raw: String, size: Int) -> URL? {
-        if (raw.contains("googleusercontent.com") || raw.contains("ggpht.com")),
-           let eqIndex = raw.lastIndex(of: "=") {
-            let prefix = String(raw[..<eqIndex])
+        let cleaned = raw.hasPrefix("//") ? "https:\(raw)" : raw
+        if (cleaned.contains("googleusercontent.com") || cleaned.contains("ggpht.com")),
+           let eqIndex = cleaned.lastIndex(of: "=") {
+            let prefix = String(cleaned[..<eqIndex])
             return URL(string: "\(prefix)=w\(size)-h\(size)-l90-rj")
         }
-        return URL(string: raw)
+        return normalizedHTTPS(cleaned)
+    }
+
+    /// Preserves Google/YouTube account avatar URL compatibility (`=s<size>-c`) without breaking signed avatar paths.
+    static func sizedYouTubeAvatar(_ raw: String, size: Int = 256) -> URL? {
+        let cleaned = raw.hasPrefix("//") ? "https:\(raw)" : raw
+        guard !cleaned.isEmpty else { return nil }
+        if (cleaned.contains("googleusercontent.com") || cleaned.contains("ggpht.com")),
+           let eqIndex = cleaned.lastIndex(of: "=") {
+            let prefix = String(cleaned[..<eqIndex])
+            let suffix = String(cleaned[cleaned.index(after: eqIndex)...])
+            // Keep signed/query URLs intact; upgrade standard `=s88-c...` size tags cleanly
+            if suffix.hasPrefix("s") || suffix.hasPrefix("w") {
+                return URL(string: "\(prefix)=s\(size)-c-k-c0x00ffffff-no-rj")
+            }
+        }
+        return normalizedHTTPS(cleaned)
     }
 }

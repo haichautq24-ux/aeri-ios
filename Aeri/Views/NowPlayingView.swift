@@ -640,12 +640,7 @@ struct NowPlayingView: View {
             return
         }
         isLoadingCredits = true
-        let fetched: TrackCreditsInfo
-        if SpotifyClient.isSpotifyId(track.id) {
-            fetched = await SpotifyClient.shared.fetchTrackCredits(for: track)
-        } else {
-            fetched = await InnerTubeClient.shared.fetchTrackCredits(for: track)
-        }
+        let fetched = await InnerTubeClient.shared.fetchTrackCredits(for: track)
         guard !Task.isCancelled, player.currentTrack?.id == track.id else { return }
         trackCredits = fetched
         isLoadingCredits = false
@@ -657,16 +652,7 @@ struct NowPlayingView: View {
             return
         }
         resolvingArtistName = artist.name
-        let resolvedId: String?
-        if SessionStore.shared.isSignedIn {
-            if let spId = await SpotifyClient.shared.resolveArtistId(named: artist.name) {
-                resolvedId = spId
-            } else {
-                resolvedId = await InnerTubeClient.shared.resolveArtistBrowseId(named: artist.name)
-            }
-        } else {
-            resolvedId = await InnerTubeClient.shared.resolveArtistBrowseId(named: artist.name)
-        }
+        let resolvedId = await InnerTubeClient.shared.resolveArtistBrowseId(named: artist.name)
         resolvingArtistName = nil
         if let resolvedId, !resolvedId.isEmpty {
             navigateAndDismiss(to: .artist(id: resolvedId))

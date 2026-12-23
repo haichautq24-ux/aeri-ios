@@ -33,19 +33,6 @@
 	<array>
 		<string>audio</string>
 	</array>
-	<key>CFBundleURLTypes</key>
-	<array>
-		<dict>
-			<key>CFBundleTypeRole</key>
-			<string>Editor</string>
-			<key>CFBundleURLName</key>
-			<string>app.aerimusic.ios.spotify</string>
-			<key>CFBundleURLSchemes</key>
-			<array>
-				<string>vybe</string>
-			</array>
-		</dict>
-	</array>
 	<key>UILaunchScreen</key>
 	<dict>
 		<key>UIColorName</key>

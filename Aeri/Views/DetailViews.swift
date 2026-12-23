@@ -180,11 +180,7 @@ struct CollectionDetailView: View {
         isLoading = true
         errorMessage = nil
         do {
-            if SpotifyClient.isSpotifyId(id) {
-                detail = try await SpotifyClient.shared.fetchCollection(id: id, isAlbum: isAlbum)
-            } else {
-                detail = try await InnerTubeClient.shared.fetchCollection(id: id, isAlbum: isAlbum)
-            }
+            detail = try await InnerTubeClient.shared.fetchCollection(id: id, isAlbum: isAlbum)
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -382,11 +378,7 @@ struct ArtistDetailView: View {
             isLoading = true
             errorMessage = nil
             do {
-                if SpotifyClient.isSpotifyId(id) {
-                    artist = try await SpotifyClient.shared.fetchArtist(id: id)
-                } else {
-                    artist = try await InnerTubeClient.shared.fetchArtist(id: id)
-                }
+                artist = try await InnerTubeClient.shared.fetchArtist(id: id)
             } catch {
                 errorMessage = error.localizedDescription
             }
@@ -398,7 +390,6 @@ struct ArtistDetailView: View {
 /// Destination for tapping any Mood / Genre colored stripe card in "Khám phá".
 struct MoodDetailView: View {
     @Environment(AudioPlayerManager.self) private var player
-    @Environment(SessionStore.self) private var sessionStore
 
     let title: String
     let params: String
@@ -463,11 +454,7 @@ struct MoodDetailView: View {
             isLoading = true
             errorMessage = nil
             do {
-                if sessionStore.isSignedIn {
-                    detail = try await SpotifyClient.shared.fetchMoodDetail(params: params, fallbackTitle: title)
-                } else {
-                    detail = try await InnerTubeClient.shared.fetchMoodDetail(params: params, fallbackTitle: title)
-                }
+                detail = try await InnerTubeClient.shared.fetchMoodDetail(params: params, fallbackTitle: title)
             } catch {
                 errorMessage = error.localizedDescription
             }

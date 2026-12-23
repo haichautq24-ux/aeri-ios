@@ -74,14 +74,30 @@ struct AeriToolbarButtons: View {
                 showSettings = true
             } label: {
                 ZStack {
+                    let fallbackInitial = String((sessionStore.session?.accountName ?? "V").prefix(1)).uppercased()
                     if let avatarURL = sessionStore.session?.accountAvatarURL {
-                        ArtworkImage(url: avatarURL, size: 32, isCircle: true)
-                            .overlay {
-                                Circle().strokeBorder(.white.opacity(0.28), lineWidth: 1)
+                        AsyncImage(url: avatarURL) { phase in
+                            switch phase {
+                            case let .success(image):
+                                image
+                                    .resizable()
+                                    .scaledToFill()
+                            default:
+                                Text(fallbackInitial)
+                                    .font(.caption.bold())
+                                    .foregroundStyle(.white)
+                                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                    .background(settings.accentColor)
                             }
+                        }
+                        .id(avatarURL.absoluteString)
+                        .frame(width: 32, height: 32)
+                        .clipShape(Circle())
+                        .overlay {
+                            Circle().strokeBorder(.white.opacity(0.32), lineWidth: 1)
+                        }
                     } else {
-                        let initial = String((sessionStore.session?.accountName ?? "V").prefix(1)).uppercased()
-                        Text(initial)
+                        Text(fallbackInitial)
                             .font(.caption.bold())
                             .foregroundStyle(.white)
                             .frame(width: 32, height: 32)
@@ -97,6 +113,11 @@ struct AeriToolbarButtons: View {
                             .scaleEffect(0.65)
                     }
                 }
+            }
+        }
+        .task(id: sessionStore.isSignedIn) {
+            if sessionStore.isSignedIn && sessionStore.session?.accountAvatarURL == nil {
+                await sessionStore.refreshAvatarIfMissing()
             }
         }
         .sheet(isPresented: $showSettings) {

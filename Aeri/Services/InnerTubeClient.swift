@@ -248,6 +248,67 @@ actor InnerTubeClient {
         return json
     }
 
+    private static let fallbackYouTubeWebVersion = "2.20250601.00.00"
+
+    /// Authenticated POST against regular YouTube (`www.youtube.com/youtubei/v1`, `clientName: WEB`)
+    /// so we can extract the signed-in YouTube account avatar and full YouTube Watch History (`FEhistory`).
+    private func callYouTubeWeb(endpoint: String, body: [String: Any], authenticated: Bool = true) async throws -> [String: Any] {
+        guard let url = URL(string: "\(Self.youtubeOrigin)/youtubei/v1/\(endpoint)?prettyPrint=false") else {
+            throw InnerTubeError.invalidURL
+        }
+        let activeSession = authenticated ? session : nil
+        let hl = contentLocale.hl
+        let gl = contentLocale.gl
+        let tz = TimeZone.current
+
+        var payload = body
+        payload["context"] = [
+            "client": [
+                "clientName": "WEB",
+                "clientVersion": Self.fallbackYouTubeWebVersion,
+                "platform": "DESKTOP",
+                "originalUrl": Self.youtubeOrigin,
+                "hl": hl,
+                "gl": gl,
+                "timeZone": tz.identifier,
+                "utcOffsetMinutes": tz.secondsFromGMT() / 60
+            ],
+            "request": ["useSsl": true],
+            "user": ["lockedSafetyMode": false]
+        ]
+
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.httpBody = try JSONSerialization.data(withJSONObject: payload)
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue(Self.webUA, forHTTPHeaderField: "User-Agent")
+        req.setValue(Self.youtubeOrigin, forHTTPHeaderField: "Origin")
+        req.setValue(Self.youtubeOrigin, forHTTPHeaderField: "X-Origin")
+        req.setValue("\(Self.youtubeOrigin)/", forHTTPHeaderField: "Referer")
+        req.setValue("1", forHTTPHeaderField: "X-YouTube-Client-Name")
+        req.setValue(Self.fallbackYouTubeWebVersion, forHTTPHeaderField: "X-YouTube-Client-Version")
+
+        if let activeSession, let authHeader = Self.sapisidAuthorization(cookie: activeSession.cookie, origin: Self.youtubeOrigin) {
+            req.setValue(activeSession.cookie, forHTTPHeaderField: "Cookie")
+            req.setValue(authHeader, forHTTPHeaderField: "Authorization")
+            req.setValue("0", forHTTPHeaderField: "X-Goog-AuthUser")
+        } else {
+            req.setValue(Self.consentCookie, forHTTPHeaderField: "Cookie")
+        }
+
+        let (data, response) = try await http.data(for: req)
+        let statusCode = (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard (200..<300).contains(statusCode) else {
+            let msg = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?
+                .dict("error")?.string("message") ?? ""
+            throw InnerTubeError.httpError(status: statusCode, message: msg)
+        }
+        guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw InnerTubeError.malformedResponse
+        }
+        return json
+    }
+
     // MARK: - Audio Stream Resolution (VISIONOS + HLS + IOS_PRODUCER)
 
     /// Resolves an iOS AVPlayer-compatible audio stream honoring the requested quality tier:
@@ -961,23 +1022,62 @@ actor InnerTubeClient {
         return nil
     }
 
-    // MARK: - Library (Signed-In)
+    // MARK: - Library & YouTube Account Sync (Signed-In)
 
+    /// Fetches the signed-in YouTube account name & avatar URL, querying regular YouTube (`WEB`)
+    /// first and falling back to YouTube Music (`WEB_REMIX`).
     func fetchAccountInfo() async throws -> (name: String?, avatarURL: URL?) {
         guard session != nil else { throw InnerTubeError.signInRequired }
-        let json = try await callWebRemix(endpoint: "account/account_menu", body: [:], authenticated: true)
+
+        async let ytWebJSON = try? callYouTubeWeb(endpoint: "account/account_menu", body: [:], authenticated: true)
+        async let ytmJSON = try? callWebRemix(endpoint: "account/account_menu", body: [:], authenticated: true)
+
+        let ytInfo = (await ytWebJSON).flatMap { Self.parseAccountMenu($0) }
+        let ytmInfo = (await ytmJSON).flatMap { Self.parseAccountMenu($0) }
+
+        let name = ytInfo?.name ?? ytmInfo?.name
+        let avatar = ytInfo?.avatarURL ?? ytmInfo?.avatarURL
+        return (name, avatar)
+    }
+
+    static func parseAccountMenu(_ json: [String: Any]) -> (name: String?, avatarURL: URL?)? {
         guard let header = Self.findDict(in: json, key: "activeAccountHeaderRenderer") else {
-            return (nil, nil)
+            return nil
         }
         let name = Self.runsText(header.dict("accountName"))
         let thumb = Self.bestThumbnail(in: header.dict("accountPhoto"))
-        let normalizedAvatar = thumb.flatMap { URL.sizedYouTubeThumbnail($0.absoluteString, size: 256) ?? $0 }
+        let normalizedAvatar = thumb.flatMap { URL.sizedYouTubeAvatar($0.absoluteString, size: 256) ?? $0 }
         return (name, normalizedAvatar)
     }
 
-    /// Fetches the signed-in Google account's YouTube Music listening history (`ytm-rs/src/ytm.rs:history`).
+    /// Fetches the signed-in YouTube account's Watch History (`FEhistory` on `www.youtube.com`)
+    /// merged with YouTube Music listening history (`FEmusic_history`), filtering out non-music videos
+    /// so watch history powers accurate music recommendations immediately after login.
     func fetchAccountHistory() async throws -> [Track] {
         guard session != nil else { throw InnerTubeError.signInRequired }
+
+        async let watchHistoryTask: [Track] = (try? await fetchYouTubeWatchHistory()) ?? []
+        async let musicHistoryTask: [Track] = (try? await fetchYouTubeMusicHistory()) ?? []
+
+        let ytWatchTracks = await watchHistoryTask
+        let ytmTracks = await musicHistoryTask
+
+        // Interleave YouTube Music history & YouTube Watch History music tracks (deduplicated, newest first)
+        return RecommendationEngine.deduplicateTracks(ytWatchTracks + ytmTracks)
+    }
+
+    /// Extracts music videos / songs from regular YouTube Watch History (`browseId: FEhistory`).
+    func fetchYouTubeWatchHistory() async throws -> [Track] {
+        guard session != nil else { throw InnerTubeError.signInRequired }
+        let json = try await callYouTubeWeb(
+            endpoint: "browse",
+            body: ["browseId": "FEhistory"],
+            authenticated: true
+        )
+        return Self.parseYouTubeWatchHistory(json)
+    }
+
+    private func fetchYouTubeMusicHistory() async throws -> [Track] {
         let json = try await callWebRemix(
             endpoint: "browse",
             body: ["browseId": "FEmusic_history", "params": "oggECgIIAQ%3D%3D"],
@@ -1003,6 +1103,162 @@ actor InnerTubeClient {
             }
         }
         return tracks
+    }
+
+    /// Parses `videoRenderer` and `lockupViewModel` entries from YouTube Watch History (`FEhistory`),
+    /// retaining songs and music videos while filtering out vlogs, podcasts, shorts, and gaming clips.
+    static func parseYouTubeWatchHistory(_ json: [String: Any]) -> [Track] {
+        var collected: [Track] = []
+        var seen = Set<String>()
+
+        func walk(_ value: Any) {
+            if let dict = value as? [String: Any] {
+                if let vr = dict["videoRenderer"] as? [String: Any],
+                   let track = parseWatchVideoRenderer(vr),
+                   seen.insert(track.id).inserted {
+                    collected.append(track)
+                    return
+                }
+                if let lockup = dict["lockupViewModel"] as? [String: Any],
+                   let track = parseWatchLockupViewModel(lockup),
+                   seen.insert(track.id).inserted {
+                    collected.append(track)
+                    return
+                }
+                for (_, v) in dict {
+                    walk(v)
+                }
+            } else if let arr = value as? [Any] {
+                for item in arr {
+                    walk(item)
+                }
+            }
+        }
+
+        walk(json)
+        return collected
+    }
+
+    private static func parseWatchVideoRenderer(_ vr: [String: Any]) -> Track? {
+        guard let videoId = vr.string("videoId"), !videoId.isEmpty,
+              let rawTitle = runsText(vr.dict("title")), !rawTitle.isEmpty else {
+            return nil
+        }
+        let durationSec = parseDuration(runsText(vr.dict("lengthText")))
+        let rawChannel = runsText(vr.dict("ownerText"))
+            ?? runsText(vr.dict("longBylineText"))
+            ?? runsText(vr.dict("shortBylineText"))
+            ?? ""
+        let channelBrowseId = vr.dict("ownerText")?.array("runs").first?
+            .dict("navigationEndpoint")?.dict("browseEndpoint")?.string("browseId")
+            ?? vr.dict("longBylineText")?.array("runs").first?
+            .dict("navigationEndpoint")?.dict("browseEndpoint")?.string("browseId")
+
+        guard isLikelyMusicWatchHistoryItem(title: rawTitle, channel: rawChannel, durationSeconds: durationSec) else {
+            return nil
+        }
+
+        let cleanedArtist = cleanYouTubeChannelAsArtist(rawChannel)
+        let artists = cleanedArtist.isEmpty ? [] : [ArtistLink(name: cleanedArtist, browseId: channelBrowseId)]
+        let thumb = bestThumbnail(in: vr.dict("thumbnail"))
+        return Track(
+            id: videoId,
+            title: rawTitle,
+            artists: artists,
+            durationSeconds: durationSec,
+            thumbnailURL: thumb
+        )
+    }
+
+    private static func parseWatchLockupViewModel(_ lockup: [String: Any]) -> Track? {
+        guard let videoId = lockup.string("contentId"), videoId.count == 11 else { return nil }
+        let meta = lockup.dict("metadata")?.dict("lockupMetadataViewModel")
+        guard let rawTitle = meta?.dict("title")?.string("content"), !rawTitle.isEmpty else { return nil }
+
+        let metaRows = meta?.dict("metadata")?.dict("contentMetadataViewModel")?.array("metadataRows") ?? []
+        let rawChannel = metaRows.first?.array("metadataParts").first?.dict("text")?.string("content") ?? ""
+
+        // Extract duration overlay text if present (e.g. "4:12")
+        let badgeText = findDict(in: lockup, key: "thumbnailBadgeViewModel")?.string("text")
+        let durationSec = parseDuration(badgeText)
+
+        guard isLikelyMusicWatchHistoryItem(title: rawTitle, channel: rawChannel, durationSeconds: durationSec) else {
+            return nil
+        }
+
+        let cleanedArtist = cleanYouTubeChannelAsArtist(rawChannel)
+        let artists = cleanedArtist.isEmpty ? [] : [ArtistLink(name: cleanedArtist, browseId: nil)]
+        let thumb = findDict(in: lockup, key: "thumbnailViewModel")?.dict("image")?.array("sources").last?.string("url")
+            .flatMap { URL.normalizedHTTPS($0) }
+            ?? URL(string: "https://i.ytimg.com/vi/\(videoId)/hqdefault.jpg")
+
+        return Track(
+            id: videoId,
+            title: rawTitle,
+            artists: artists,
+            durationSeconds: durationSec,
+            thumbnailURL: thumb
+        )
+    }
+
+    static func cleanYouTubeChannelAsArtist(_ raw: String) -> String {
+        var name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        for suffix in [" - Topic", " - Chủ đề", " Official", "VEVO"] {
+            if name.hasSuffix(suffix) && name.count > suffix.count + 1 {
+                name = String(name.dropLast(suffix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        }
+        return name
+    }
+
+    /// Distinguishes music/song videos in a user's regular YouTube Watch History from vlogs, podcasts,
+    /// gameplay, news, and Shorts so watch-history recommendations stay laser-focused on music.
+    static func isLikelyMusicWatchHistoryItem(title: String, channel: String, durationSeconds: Int?) -> Bool {
+        let lowerTitle = title.lowercased()
+        let lowerChannel = channel.lowercased()
+        let combined = "\(lowerTitle) \(lowerChannel)"
+
+        // Reject obvious non-music YouTube watch content (shorts, long podcasts, gameplay, reviews, vlogs)
+        if let dur = durationSeconds {
+            if dur < 75 || dur > 660 { return false }
+        }
+        let nonMusicCues = [
+            "gameplay", "walkthrough", "playthrough", "let's play", "podcast", "unboxing",
+            "review ", "đánh giá", "hướng dẫn", "tutorial", "vlog", "reaction", "highlights",
+            "highlight", "tin tức", "thời sự", "bóng đá", "football", "trailer", "phim ",
+            "tập ", "episode", "livestream", "stream ", "shorts", "#shorts", "hài ", "comedy",
+            "mukbang", "asmr eating", "coding", "lập trình", "chứng khoán", "crypto"
+        ]
+        if nonMusicCues.contains(where: { combined.contains($0) }) {
+            return false
+        }
+
+        // Strong positive music cues from YouTube channels or titles
+        let musicChannelCues = [
+            "- topic", "- chủ đề", "vevo", "music", "records", "entertainment", "official",
+            "âm nhạc", "studio", "soundtrack", "band", "singer", "ca sĩ", "audio", "lyrics"
+        ]
+        if musicChannelCues.contains(where: { lowerChannel.contains($0) }) {
+            return true
+        }
+
+        let musicTitleCues = [
+            "official mv", "official music video", "official video", "official audio",
+            "lyric video", "lyrics", "lời bài hát", "mv ", "(mv)", "[mv]", "ost",
+            "acoustic", "live session", "live performance", "ballad", "cover",
+            "feat.", "ft.", "cùng với", "prod.", "single", "album", " | ", " - "
+        ]
+        if musicTitleCues.contains(where: { lowerTitle.contains($0) }) {
+            return true
+        }
+
+        // Fallback: standard song length (2m–6m30s) whose title/channel matches known music genre heuristics
+        if let dur = durationSeconds, (120...390).contains(dur) {
+            let probe = Track(id: "probe", title: title, artists: [ArtistLink(name: channel, browseId: nil)])
+            let detected = ListeningHistoryStore.detectGenres(for: probe)
+            return detected.contains { $0 != .popInternational }
+        }
+        return false
     }
 
     func fetchLikedSongs() async throws -> CollectionDetail {

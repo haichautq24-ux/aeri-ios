@@ -76,9 +76,7 @@ final class AppStartupManager {
         // Stage 3: Execute real network boot work concurrently with a safety timeout so
         // slow/offline launches still transition cleanly into the app.
         let homeTask = Task { @MainActor in
-            if isSignedIn, let feed = try? await SpotifyClient.shared.fetchHome(params: nil) {
-                self.preloadedHomeFeed = feed
-            } else if let feed = try? await InnerTubeClient.shared.fetchHome(params: nil) {
+            if let feed = try? await InnerTubeClient.shared.fetchHome(params: nil) {
                 self.preloadedHomeFeed = feed
             }
             self.markCompleted(.homeFeed, isSignedIn: isSignedIn)
@@ -90,7 +88,7 @@ final class AppStartupManager {
         }
 
         let accountTask: Task<Void, Never>? = isSignedIn ? Task { @MainActor in
-            await SessionStore.shared.syncAccountData()
+            await SessionStore.shared.syncAccountData(forceRefreshRecommendations: true)
             self.markCompleted(.accountSync, isSignedIn: isSignedIn)
         } : nil
 

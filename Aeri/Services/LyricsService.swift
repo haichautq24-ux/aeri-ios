@@ -82,10 +82,7 @@ actor LyricsService {
             artist: primaryArtist,
             durationSeconds: effectiveDuration
         )
-        async let ytPlain: String? = {
-            guard !SpotifyClient.isSpotifyId(track.id) else { return nil }
-            return try? await InnerTubeClient.shared.fetchYouTubePlainLyrics(videoId: track.id)
-        }()
+        async let ytPlain = try? InnerTubeClient.shared.fetchYouTubePlainLyrics(videoId: track.id)
 
         var candidates: [LyricsResult] = [
             await proxyResult,

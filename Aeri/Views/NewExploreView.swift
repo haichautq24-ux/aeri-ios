@@ -6,7 +6,6 @@ struct NewExploreView: View {
     @Environment(AudioPlayerManager.self) private var player
     @Environment(SettingsStore.self) private var settings
     @Environment(RecommendationEngine.self) private var recommendations
-    @Environment(SessionStore.self) private var sessionStore
 
     @State private var charts: ChartsResult?
     @State private var newAlbums: [MediaCard] = []
@@ -169,39 +168,23 @@ struct NewExploreView: View {
         .task(id: settings.contentLocale) {
             await loadAll()
         }
-        .onChange(of: sessionStore.syncRevision) { _, _ in
-            Task { await loadAll(forceTrending: true) }
-        }
     }
 
     private func loadAll(forceTrending: Bool = false) async {
         isLoading = true
         errorMessage = nil
-        let useSpotify = sessionStore.isSignedIn
         async let trendingTask: Void = recommendations.loadFeaturedTrendingIfNeeded(force: forceTrending)
+        async let c = try? InnerTubeClient.shared.fetchCharts()
+        async let m = try? InnerTubeClient.shared.fetchMoodGroups()
+        async let a = try? InnerTubeClient.shared.fetchNewAlbums()
 
-        if useSpotify {
-            async let c = SpotifyClient.shared.fetchCharts()
-            async let m = SpotifyClient.shared.fetchMoodGroups()
-            async let a = SpotifyClient.shared.fetchNewAlbums()
-
-            await trendingTask
-            charts = await c
-            moodGroups = await m
-            newAlbums = await a
-        } else {
-            async let c = try? InnerTubeClient.shared.fetchCharts()
-            async let m = try? InnerTubeClient.shared.fetchMoodGroups()
-            async let a = try? InnerTubeClient.shared.fetchNewAlbums()
-
-            await trendingTask
-            charts = await c
-            moodGroups = await m ?? []
-            newAlbums = await a ?? []
-        }
+        await trendingTask
+        charts = await c
+        moodGroups = await m ?? []
+        newAlbums = await a ?? []
 
         if charts == nil && moodGroups.isEmpty && newAlbums.isEmpty && recommendations.featuredTrendingPlaylists.isEmpty {
-            errorMessage = useSpotify ? "Không thể kết nối Spotify." : "Không thể kết nối nguồn nhạc."
+            errorMessage = "Không thể kết nối YouTube Music."
         }
         isLoading = false
     }

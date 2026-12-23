@@ -11,7 +11,7 @@ struct SettingsView: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var searchText = ""
-    @State private var showSpotifyLogin = false
+    @State private var showGoogleLogin = false
 
     var body: some View {
         @Bindable var settings = settings
@@ -325,23 +325,27 @@ struct SettingsView: View {
                     .listRowBackground(Color.white.opacity(0.08))
                 }
 
-                // MARK: - Tài khoản & Tải xuống
-                if matches("tài khoản spotify đăng nhập tải xuống offline dung lượng") {
-                    Section("Tài khoản & Tải xuống") {
+                // MARK: - Tài khoản YouTube & Tải xuống
+                if matches("tài khoản youtube google đăng nhập lịch sử xem tải xuống offline dung lượng") {
+                    Section("Tài khoản YouTube & Tải xuống") {
                         if sessionStore.isSignedIn {
                             HStack(spacing: 12) {
                                 ArtworkImage(url: sessionStore.session?.accountAvatarURL, size: 44, isCircle: true)
+                                    .id(sessionStore.session?.accountAvatarURL?.absoluteString ?? "yt-avatar")
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text(sessionStore.session?.accountName ?? "Tài khoản Spotify")
+                                    Text(sessionStore.session?.accountName ?? "Tài khoản YouTube")
                                         .font(.headline)
-                                    let tier = (sessionStore.session?.product?.capitalized).map { "Spotify \($0)" } ?? "Spotify"
-                                    Text(sessionStore.isSyncingAccount ? "Đang đồng bộ ảnh & lịch sử Spotify..." : "Đã đồng bộ \(tier)")
+                                    Text(sessionStore.isSyncingAccount
+                                         ? "Đang trích xuất lịch sử xem & ảnh YouTube..."
+                                         : (sessionStore.importedHistoryCount > 0
+                                            ? "Đã đồng bộ YouTube • \(sessionStore.importedHistoryCount) bài từ lịch sử xem"
+                                            : "Đã đồng bộ tài khoản YouTube"))
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
                                 }
                                 Spacer()
                                 Button {
-                                    Task { await sessionStore.syncAccountData() }
+                                    Task { await sessionStore.syncAccountData(forceRefreshRecommendations: true) }
                                 } label: {
                                     Image(systemName: "arrow.triangle.2.circlepath")
                                         .font(.subheadline)
@@ -357,10 +361,10 @@ struct SettingsView: View {
                             }
                         } else {
                             Button {
-                                showSpotifyLogin = true
+                                showGoogleLogin = true
                             } label: {
-                                Label("Đăng nhập bằng Spotify", systemImage: "waveform.circle.fill")
-                                    .foregroundStyle(Color(red: 0.114, green: 0.725, blue: 0.329))
+                                Label("Đăng nhập bằng YouTube", systemImage: "play.rectangle.fill")
+                                    .foregroundStyle(settings.accentColor)
                             }
                         }
 
@@ -391,10 +395,10 @@ struct SettingsView: View {
                         .fontWeight(.semibold)
                 }
             }
-            .sheet(isPresented: $showSpotifyLogin) {
-                SpotifyLoginView { spotifySession in
-                    showSpotifyLogin = false
-                    Task { await sessionStore.completeSignIn(session: spotifySession) }
+            .sheet(isPresented: $showGoogleLogin) {
+                GoogleLoginView { payload in
+                    showGoogleLogin = false
+                    Task { await sessionStore.completeSignIn(payload: payload) }
                 }
             }
         }

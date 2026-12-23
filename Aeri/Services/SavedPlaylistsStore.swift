@@ -34,9 +34,9 @@ final class SavedPlaylistsStore {
         savedPlaylists = updated
         save()
 
-        // Sync with Spotify Library when signed in for real Spotify playlists/albums
-        if !record.isAutoMix, SessionStore.shared.isSignedIn, SpotifyClient.isSpotifyId(record.id) {
-            try? await SpotifyClient.shared.saveCollection(
+        // Sync with YouTube Music account when signed in for real playlists/albums
+        if !record.isAutoMix, SessionStore.shared.isSignedIn {
+            try? await InnerTubeClient.shared.saveCollection(
                 id: record.id,
                 isAlbum: record.isAlbum,
                 save: nowSaved
