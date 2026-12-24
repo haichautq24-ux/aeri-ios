@@ -161,11 +161,6 @@ struct NowPlayingView: View {
                     size: coverSize,
                     cornerRadius: 14
                 )
-                .background {
-                    if settings.ambientModeEnabled {
-                        ambientGlowHalo(coverSize: coverSize)
-                    }
-                }
                 .matchedGeometryEffect(id: "np-cover", in: coverNamespace)
                 .scaleEffect(player.isPlaying ? 1.0 : 0.85)
                 .offset(x: swipeOffset)
@@ -251,63 +246,6 @@ struct NowPlayingView: View {
                     }
                 }
             }
-    }
-
-    /// YouTube-style Ambient Mode halo scaled proportionally to fit portrait phone screens cleanly.
-    @ViewBuilder
-    private func ambientGlowHalo(coverSize: CGFloat) -> some View {
-        let glowOpacity: Double = player.isPlaying ? 0.74 : 0.44
-        let glowScale: CGFloat = player.isPlaying ? 1.0 : 0.88
-        let imageFrame = coverSize * 1.12
-        let outerFrame = coverSize * 1.32
-
-        Group {
-            if let cover = player.currentCoverImage {
-                Image(uiImage: cover)
-                    .resizable()
-                    .scaledToFill()
-                    .frame(width: imageFrame, height: imageFrame)
-                    .clipped()
-                    .saturation(1.65)
-                    .brightness(0.06)
-                    .blur(radius: 48)
-                    .opacity(glowOpacity)
-                    .mask(
-                        RadialGradient(
-                            stops: [
-                                .init(color: .white, location: 0.22),
-                                .init(color: .white.opacity(0.60), location: 0.58),
-                                .init(color: .clear, location: 1.0)
-                            ],
-                            center: .center,
-                            startRadius: coverSize * 0.12,
-                            endRadius: outerFrame * 0.50
-                        )
-                    )
-                    .frame(width: outerFrame, height: outerFrame)
-                    .id(player.artRevision)
-                    .transition(.opacity)
-            } else if let art = player.processedArt {
-                Circle()
-                    .fill(
-                        RadialGradient(
-                            colors: [
-                                art.accentColor.opacity(0.55),
-                                art.primaryColor.opacity(0.32),
-                                .clear
-                            ],
-                            center: .center,
-                            startRadius: 16,
-                            endRadius: outerFrame * 0.48
-                        )
-                    )
-                    .frame(width: outerFrame, height: outerFrame)
-            }
-        }
-        .scaleEffect(glowScale)
-        .allowsHitTesting(false)
-        .animation(settings.reduceAnimations ? nil : .easeInOut(duration: 0.65), value: player.artRevision)
-        .animation(settings.reduceAnimations ? nil : .easeInOut(duration: 0.45), value: player.isPlaying)
     }
 
     // MARK: - Compact Header (Lyrics & Queue modes, Apple Music style)
@@ -465,13 +403,6 @@ struct NowPlayingView: View {
             }
 
             Divider()
-
-            Button(
-                settings.ambientModeEnabled ? "Tắt chế độ xung quanh" : "Bật chế độ xung quanh",
-                systemImage: settings.ambientModeEnabled ? "sun.max.fill" : "sun.max"
-            ) {
-                settings.ambientModeEnabled.toggle()
-            }
 
             Menu("Hẹn giờ ngủ", systemImage: "moon.zzz") {
                 Button("Tắt hẹn giờ") { player.setSleepTimer(minutes: nil) }

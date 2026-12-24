@@ -720,30 +720,6 @@ enum LyricsFontScale: String, CaseIterable, Identifiable, Codable {
     }
 }
 
-enum EQPreset: String, CaseIterable, Identifiable, Codable {
-    case flat = "Phẳng"
-    case bassBoost = "Tăng Bass"
-    case pop = "Pop"
-    case rock = "Rock"
-    case vocal = "Giọng hát"
-    case acoustic = "Acoustic"
-    case lofi = "Lo-Fi"
-
-    var id: String { rawValue }
-
-    var gains: [Double] {
-        switch self {
-        case .flat: return [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
-        case .bassBoost: return [6, 5, 4, 2, 0, 0, 0, 1, 1, 2]
-        case .pop: return [-1, 2, 4, 3, 1, -1, 1, 2, 3, 2]
-        case .rock: return [4, 3, 1, -1, -2, 0, 2, 4, 4, 3]
-        case .vocal: return [-2, -2, -1, 2, 4, 5, 4, 2, 0, -1]
-        case .acoustic: return [2, 2, 1, 0, 1, 1, 2, 3, 2, 1]
-        case .lofi: return [3, 2, 1, 0, -1, -2, -3, -4, -5, -6]
-        }
-    }
-}
-
 extension URL {
     static func normalizedHTTPS(_ raw: String) -> URL? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
